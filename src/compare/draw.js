@@ -3,7 +3,7 @@
  */
 import { EDGES } from './analysis.js';
 
-export const COLORS = { you: '#ff9f40', model: '#4cc3ff' };
+export const COLORS = { you: '#ff9f40', model: '#4cc3ff', skiR: '#ffe14d', skiL: '#ff6bd6' };
 
 /**
  * 骨格を描く。P は動画の画素の座標。map(x, y) で canvas の座標へ写す。
@@ -81,4 +81,14 @@ export function drawPhasePlot(canvas, { pts, bins, curve }) {
     ctx.lineWidth = 2; ctx.strokeStyle = '#0d1420'; ctx.stroke();
   }
   return { X, Y, L, R, W };
+}
+
+/** 板の線（右足＝黄、左足＝桃）。先端に丸をつける */
+export function drawSkis(ctx, sk, width, map) {
+  for (const [line, color] of [[sk.right, COLORS.skiR], [sk.left, COLORS.skiL]]) {
+    const a = map(line[0]), b = map(line[1]);
+    ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = width; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(b[0], b[1]); ctx.lineTo(a[0], a[1]); ctx.stroke();
+    ctx.beginPath(); ctx.arc(a[0], a[1], width * 1.6, 0, Math.PI * 2); ctx.fill();
+  }
 }

@@ -56,9 +56,10 @@ function seek(video, t) {
 /**
  * 動画の全コマ（step 秒おき）から骨格を取る。
  * onProgress(0..1) で進み具合を返す。cancel() が true を返したら途中でやめる。
- * 戻り値：[{ t, kp: { 関節: [x, y, 見えている度合い] } | null }]（座標は動画の画素）
+ * perFrame(kp, i) を渡すと、そのコマが映っているあいだに呼び、戻り値を extra に入れる（板の検出など）。
+ * 戻り値：[{ t, kp: { 関節: [x, y, 見えている度合い] } | null, extra? }]（座標は動画の画素）
  */
-export async function extractPoses(video, landmarker, { step = 1 / 30, onProgress, cancel } = {}) {
+export async function extractPoses(video, landmarker, { step = 1 / 30, onProgress, cancel, perFrame } = {}) {
   const W = video.videoWidth, H = video.videoHeight;
   const dur = video.duration;
   const n = Math.max(1, Math.floor(dur / step));
@@ -79,7 +80,9 @@ export async function extractPoses(video, landmarker, { step = 1 / 30, onProgres
         kp[k] = [p.x * W, p.y * H, p.visibility ?? 1];
       }
     }
-    frames.push({ t, kp });
+    const fr = { t, kp };
+    if (perFrame) fr.extra = await perFrame(kp, i);
+    frames.push(fr);
     if (onProgress && (i % 5 === 0 || i === n - 1)) {
       onProgress((i + 1) / n);
       await new Promise((r) => setTimeout(r, 0));   // 画面を更新させる

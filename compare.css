@@ -58,6 +58,8 @@ body.compare{overflow:auto;height:auto;min-height:100%}
 .sw{display:inline-block;width:18px;height:4px;border-radius:2px;vertical-align:middle;margin:0 5px 2px 2px}
 .sw.you{background:var(--you)}
 .sw.model{background:var(--model)}
+.sw.ski-r{background:#ffe14d}
+.sw.ski-l{background:#ff6bd6}
 
 /* まとめ */
 .speed-line{font-size:13.5px}

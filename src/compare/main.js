@@ -12,9 +12,11 @@
 import { loadLandmarker, extractPoses } from './pose.js';
 import { buildTrack, measures, segmentTurns, rollingSize, facingCamera, ankleMid, apexLean, summarize, fmtDeg } from './analysis.js';
 import { IdealModel, SPEED_MIN, SPEED_MAX } from './ideal.js';
-import { drawSkeleton, drawPhasePlot, COLORS } from './draw.js';
+import { drawSkeleton, drawPhasePlot, drawSkis, COLORS } from './draw.js';
+import { loadSkiModel, detectSkis } from './skis.js';
 
 const STEP = 1 / 30;          // 骨格を取る間隔 [s]
+const SKI_EVERY = 3;          // 板はこのコマ数おきに取る（重いので）
 const $ = (id) => document.getElementById(id);
 
 const st = {
@@ -29,6 +31,7 @@ const st = {
   res: null,                  // 解析の結果
   cancel: false,
   rate: 0.25,
+  ski: null,                  // 板のモデル（手元のファイルを選んだときだけ）
 };
 
 /* ---------- 1. 動画を選ぶ ---------- */
@@ -40,6 +43,32 @@ $('file').addEventListener('change', (e) => {
   $('file-name').textContent = f.name;
   loadVideoURL(URL.createObjectURL(f));
 });
+
+/* 板のモデル（任意）：手元の .onnx を読むだけ。どこにも送らない */
+$('ski-file').addEventListener('change', async (e) => {
+  const f = e.target.files && e.target.files[0];
+  if (!f) return;
+  const s = $('ski-status');
+  s.textContent = '読み込み中…';
+  try {
+    st.ski = await loadSkiModel(f);
+    s.textContent = `${f.name}（解析のときに板の線も取ります。少し時間が延びます）`;
+    $('legend-ski').hidden = false;
+  } catch (err) {
+    st.ski = null;
+    s.textContent = '読み込めませんでした：' + (err && err.message ? err.message : err);
+  }
+});
+
+/** 時刻 i のコマの近くで、板を取ったコマ（なければ null） */
+function skisAt(i) {
+  const F = st.frames;
+  if (!F) return null;
+  for (let d = 0; d < SKI_EVERY; d++) {
+    for (const j of [i - d, i + d]) if (F[j] && F[j].extra) return F[j].extra;
+  }
+  return null;
+}
 
 function loadVideoURL(url) {
   st.frames = null; st.res = null;
@@ -107,13 +136,15 @@ $('btn-run').addEventListener('click', async () => {
         + '（動画は送っていません。読み込むのは検出プログラムと学習済みモデルだけです）\n' + (err && err.message ? err.message : err));
     }
     const t0 = performance.now();
+    const ski = st.ski;
     const frames = await extractPoses(video, lm, {
       step: STEP,
+      perFrame: ski ? (kp, i) => (i % SKI_EVERY ? undefined : detectSkis(ski, video, kp).catch(() => null)) : undefined,
       cancel: () => st.cancel,
       onProgress: (f) => {
         const el = (performance.now() - t0) / 1000;
         const left = f > 0.02 ? Math.round(el / f - el) : null;
-        progress(f, `骨格を取っています… ${Math.round(f * 100)}%${left !== null ? `（あと約 ${left} 秒）` : ''}`);
+        progress(f, `${ski ? '骨格と板' : '骨格'}を取っています… ${Math.round(f * 100)}%${left !== null ? `（あと約 ${left} 秒）` : ''}`);
       },
     });
     if (st.cancel) { progress(null); return; }
@@ -293,6 +324,8 @@ function drawOverlay(mediaTime) {
   const i = frameAt(t);
   if (i < 0 || !st.res.valid[i]) { $('readout').textContent = 'このコマは解析に使っていません（骨格が取れない・足が切れている・場面の切り替わりなど）。'; return; }
   drawSkeleton(ctx, st.res.P[i], COLORS.you, lw + 1, map);
+  const sk = skisAt(i);
+  if (sk) drawSkis(ctx, sk, lw + 1, map);
   const r = st.res.byFrame[i];
   if (!r) { $('readout').textContent = 'このコマはターンの区切りの外です（お手本は重ねません）。'; return; }
   drawSkeleton(ctx, r.Q, COLORS.model, lw, map);

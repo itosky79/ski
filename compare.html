@@ -60,6 +60,11 @@
       </div></span>
     </div>
     <div class="row">
+      <span class="lbl-inline">板の線（任意）</span>
+      <label class="filebtn ghost">板のモデルを選ぶ<input type="file" id="ski-file" accept=".onnx" /></label>
+      <span id="ski-status" class="dim small">手元に板のモデル（.onnx）があれば、スキー板の先端・後端も重ねて描きます</span>
+    </div>
+    <div class="row">
       <button id="btn-run" class="primary" disabled>解析する</button>
       <button id="btn-cancel" class="ghost" hidden>やめる</button>
       <div class="progress" id="progress" hidden><i></i><span></span></div>
@@ -96,6 +101,7 @@
     <div class="legend">
       <span><span class="sw you"></span>選手（動画から）</span>
       <span><span class="sw model"></span>お手本（同じ位相・足首の中点と体の大きさを合わせて重ねる）</span>
+      <span id="legend-ski" hidden><span class="sw ski-r"></span>右足の板<span class="sw ski-l"></span>左足の板（丸が先端）</span>
     </div>
   </section>
 
