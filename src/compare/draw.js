@@ -83,12 +83,26 @@ export function drawPhasePlot(canvas, { pts, bins, curve }) {
   return { X, Y, L, R, W };
 }
 
-/** 板の線（右足＝黄、左足＝桃）。先端に丸をつける */
+/**
+ * 板の線（右足＝黄、左足＝桃）。先端に丸をつける。
+ * 決まりで先端・後端を入れ替えた板（sk.fixed[右|左] がある。tipfix.js）は点線にし、先端の丸を白で縁取る
+ */
 export function drawSkis(ctx, sk, width, map) {
-  for (const [line, color] of [[sk.right, COLORS.skiR], [sk.left, COLORS.skiL]]) {
+  for (const [side, color] of [['right', COLORS.skiR], ['left', COLORS.skiL]]) {
+    const line = sk[side];
+    if (!line) continue;
+    const swapped = !!(sk.fixed && sk.fixed[side]);
     const a = map(line[0]), b = map(line[1]);
+    ctx.save();
     ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = width; ctx.lineCap = 'round';
+    if (swapped) ctx.setLineDash([width * 2.2, width * 2]);
     ctx.beginPath(); ctx.moveTo(b[0], b[1]); ctx.lineTo(a[0], a[1]); ctx.stroke();
+    ctx.setLineDash([]);
     ctx.beginPath(); ctx.arc(a[0], a[1], width * 1.6, 0, Math.PI * 2); ctx.fill();
+    if (swapped) {
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = Math.max(1.5, width * 0.6);
+      ctx.beginPath(); ctx.arc(a[0], a[1], width * 2.6, 0, Math.PI * 2); ctx.stroke();
+    }
+    ctx.restore();
   }
 }

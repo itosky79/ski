@@ -7,6 +7,9 @@
  *      → 頂点付近の体の傾きが合う速さでお手本を作る（ideal.js）
  *   3. 動画に選手（オレンジ）とお手本（水色）を重ねて再生。下に位相ごとのグラフと、ことばのまとめ
  *
+ * 板のモデルを読んだときは、板の先端・後端の取り違えを決まりで直し（tipfix.js）、
+ * 板の向き（谷＝カメラの方向に対する角度）を選手とお手本で同じ計算で出す（gaiko.js）。
+ *
  * 試験用に window.skiCompare から、骨格を外から入れて解析できる（analyzeFrames）。
  */
 import { loadLandmarker, extractPoses } from './pose.js';
@@ -14,6 +17,8 @@ import { buildTrack, measures, segmentTurns, rollingSize, facingCamera, ankleMid
 import { IdealModel, SPEED_MIN, SPEED_MAX } from './ideal.js';
 import { drawSkeleton, drawPhasePlot, drawSkis, COLORS } from './draw.js';
 import { loadSkiModel, detectSkis } from './skis.js';
+import { createMotionProbe, fixSkisSequence, viewAt } from './tipfix.js';
+import { gaikoGuide, gaikoText, skisOf } from './gaiko.js';
 
 const STEP = 1 / 30;          // 骨格を取る間隔 [s]
 const SKI_EVERY = 3;          // 板はこのコマ数おきに取る（重いので）
@@ -32,7 +37,11 @@ const st = {
   cancel: false,
   rate: 0.25,
   ski: null,                  // 板のモデル（手元のファイルを選んだときだけ）
+  passTime: null,             // 選手がカメラの横を通過した時刻 [s]（使う人が入れたときだけ。通過の後は背中から撮ったとみなす）
+  rawSkis: false,             // true なら、先端・後端を直す前の板の予測を描く
 };
+const PASS_MIN = 0.5;         // 通過の時刻として受け付ける最小の時刻 [s]
+const BACK_ALL = 0.8;         // 通過の時刻がないとき：肩の左右が背中向きのコマがこの割合以上なら、動画全体を背中から撮ったとみなす
 
 /* ---------- 1. 動画を選ぶ ---------- */
 const video = $('video');
@@ -50,28 +59,51 @@ $('ski-file').addEventListener('change', async (e) => {
   if (!f) return;
   const s = $('ski-status');
   s.textContent = '読み込み中…';
+  // 前のモデルを使っていたら、メモリを返してから読み直す
+  if (st.ski && st.ski.session) { try { await st.ski.session.release(); } catch { /* 無視 */ } }
+  st.ski = null;
   try {
     st.ski = await loadSkiModel(f);
-    s.textContent = `${f.name}（解析のときに板の線も取ります。少し時間が延びます）`;
+    const m = st.ski;
+    const where = m.backend === 'webgpu' ? 'GPU（WebGPU）' : `CPU・${m.threads > 1 ? m.threads : 1} スレッド`;
+    s.textContent = `${f.name}（入力 ${m.size}・${where}。解析のときに板の線も取ります。少し時間が延びます）`;
     $('legend-ski').hidden = false;
+    $('ski-tools').hidden = false;
   } catch (err) {
     st.ski = null;
     s.textContent = '読み込めませんでした：' + (err && err.message ? err.message : err);
   }
 });
 
-/** 時刻 i のコマの近くで、板を取ったコマ（なければ null） */
+/** 板を取ったコマの、もとの予測（先端・後端を直す前）。なければ null */
+function rawSkisOf(x) {
+  if (!x) return null;
+  if (x.right && x.left) return x;                 // 試験用：extra が板の線そのもの
+  return x.skis || null;
+}
+
+/**
+ * 時刻 i のコマの近くで、板を取ったコマの板（なければ null）。
+ * ふだんは先端・後端を直したもの（tipfix.js。入れ替えた板には fixed の印）、st.rawSkis なら もとの予測
+ */
 function skisAt(i) {
   const F = st.frames;
   if (!F) return null;
   for (let d = 0; d < SKI_EVERY; d++) {
-    for (const j of [i - d, i + d]) if (F[j] && F[j].extra) return F[j].extra;
+    for (const j of [i - d, i + d]) {
+      const x = F[j] && F[j].extra;
+      if (!x) continue;
+      const raw = rawSkisOf(x);
+      if (!raw) continue;
+      return st.rawSkis ? raw : (x.fixed || raw);
+    }
   }
   return null;
 }
 
 function loadVideoURL(url) {
-  st.frames = null; st.res = null;
+  st.frames = null; st.res = null; st.passTime = null;
+  renderTipStatus();
   video.src = url;
   video.playbackRate = st.rate;
   $('sec-video').hidden = false;
@@ -137,9 +169,14 @@ $('btn-run').addEventListener('click', async () => {
     }
     const t0 = performance.now();
     const ski = st.ski;
+    // 板を取るコマでは、背景のずれ（カメラのパン・ズーム）も測る（先端・後端の向きを直すのに使う。tipfix.js）
+    const probe = ski ? createMotionProbe() : null;
     const frames = await extractPoses(video, lm, {
       step: STEP,
-      perFrame: ski ? (kp, i) => (i % SKI_EVERY ? undefined : detectSkis(ski, video, kp).catch(() => null)) : undefined,
+      perFrame: ski ? (kp, i) => (i % SKI_EVERY ? undefined : Promise.all([
+        detectSkis(ski, video, kp).catch(() => null),
+        probe(video, kp, i * STEP).catch(() => null),
+      ]).then(([skis, bg]) => ({ skis, bg }))) : undefined,
       cancel: () => st.cancel,
       onProgress: (f) => {
         const el = (performance.now() - t0) / 1000;
@@ -174,6 +211,7 @@ function analyze() {
   const seg = segmentTurns(T, lean, valid, cuts);
   const sizes = rollingSize(T, P, valid);
   const facing = facingCamera(P, valid);
+  const tips = fixSkiTips(frames, P, valid);
 
   // 選手の値（位相が付いたコマだけ）
   const rec = [];
@@ -211,9 +249,66 @@ function analyze() {
   }
 
   const dirName = (sgn) => (((sgn > 0) === facing) ? '左ターン' : '右ターン');
-  st.res = { T, P, valid, seg, rec, byFrame, facing, dirName, target, cuts };
+
+  // 板の向き（板の線があるときだけ）。お手本は、選手の値を出したのと同じコマで、お手本の板を同じ画面に写し、
+  // 同じ位相・ターンの向き・体の大きさ・K で同じ計算に通す（お手本だけ 3D から出すと、計算の違いで数度ずれるため）
+  let gaiko = null, gaikoModel = null;
+  if (frames.some((f) => skisOf(f))) {
+    gaiko = gaikoGuide({ frames, track: tr, seg, sizes, disc: st.disc, passTime: st.passTime });
+    const used = new Set(gaiko.rows.map((r) => r.i));
+    const mFrames = frames.map((f, i) => {
+      const r = byFrame[i];
+      if (!r || !used.has(i)) return { t: f.t, kp: null };
+      return { t: f.t, extra: { right: [r.Q.skiA0, r.Q.skiA1], left: [r.Q.skiB0, r.Q.skiB1] } };
+    });
+    const mTrack = { P: frames.map((_, i) => (byFrame[i] ? byFrame[i].Q : null)), valid: frames.map((_, i) => !!byFrame[i]) };
+    gaikoModel = gaikoGuide({ frames: mFrames, track: mTrack, seg, sizes, disc: st.disc, only: used });
+  }
+  st.res = { T, P, valid, seg, rec, byFrame, facing, dirName, target, cuts, gaiko, gaikoModel, tips };
   renderResult();
   drawOverlay();
+}
+
+/**
+ * 板の先端・後端の取り違え（とくに背中から撮ったコマ）を直す（tipfix.js）。結果は frames[i].extra.fixed に入れる
+ * （もとの予測は extra.skis のまま）。向き：
+ *   ・通過の時刻（st.passTime）があれば、その 0.5 秒より前は正面、0.5 秒より後は背中、あいだは不明（何もしない）
+ *   ・なければ、肩の左右が背中向きのコマが BACK_ALL 以上のときだけ動画全体を背中とみなす。それ以外は何もしない
+ *     （通り過ぎる動画を全部「背中」とすると、正面の部分の正しい板まで入れ替えてしまうため）
+ * 戻り値：{ n: 板を取ったコマ, swapped: 入れ替えた板の本数, backFrac, mode }（板がなければ null）
+ */
+function fixSkiTips(frames, P, valid) {
+  const idx = [];
+  frames.forEach((f, i) => { if (f.extra && 'skis' in f.extra) idx.push(i); });
+  if (!idx.length) return null;
+  const d = P.filter((_, i) => valid[i]).map((p) => p.lsh[0] - p.rsh[0]);
+  const backFrac = d.length ? d.filter((x) => x < 0).length / d.length : 0;
+  const hasPass = Number.isFinite(st.passTime);
+  const whole = !hasPass && backFrac >= BACK_ALL ? -1 : 0;
+  const seq = idx.map((i) => ({
+    t: frames[i].t, skis: frames[i].extra.skis, kp: frames[i].kp,
+    shift: frames[i].extra.bg ? frames[i].extra.bg.shift : null,
+    view: hasPass ? viewAt(frames[i].t, { passTime: st.passTime }) : whole,
+  }));
+  const fixed = fixSkisSequence(seq);
+  let swapped = 0;
+  idx.forEach((i, k) => {
+    frames[i].extra.fixed = fixed[k];
+    if (fixed[k] && fixed[k].fixed) swapped += (fixed[k].fixed.right ? 1 : 0) + (fixed[k].fixed.left ? 1 : 0);
+  });
+  return { n: idx.length, swapped, backFrac, mode: hasPass ? 'pass' : (whole ? 'back' : 'none') };
+}
+
+/** 板の先端・後端を直した結果を、通過の時刻の欄に出す */
+function renderTipStatus() {
+  const el = $('pass-status');
+  const tp = st.res && st.res.tips;
+  const pt = Number.isFinite(st.passTime) ? `通過の時刻：${st.passTime.toFixed(1)} 秒` : '通過の時刻：なし';
+  if (!tp) { el.textContent = pt; return; }
+  const how = tp.mode === 'pass' ? '（この時刻の 0.5 秒後からを背中とみなして直しました）'
+    : tp.mode === 'back' ? `（肩の向きから、動画全体を背中から撮ったとみなしました：背中向きのコマ ${Math.round(tp.backFrac * 100)} %）`
+      : `（通過の時刻がないので、背中から撮った部分はないとみなし、直していません。参考：1 コマずつの判定で肩が背中向きのコマ ${Math.round(tp.backFrac * 100)} %）`;
+  el.textContent = `${pt}${how}　決まりで先端・後端を入れ替えた板：${tp.swapped} 本（板を取ったコマ ${tp.n}）`;
 }
 
 /* ---------- 3. 結果 ---------- */
@@ -236,7 +331,27 @@ function renderResult() {
   $('summary').innerHTML = (items.length ? items : ['お手本との大きな違い（5° 以上）は見つかりませんでした。'])
     .map((t) => `<li>${t}</li>`).join('');
 
+  renderGaiko();
+  renderTipStatus();
   renderPlots();
+}
+
+/** 板の向き（谷＝カメラの方向に対する角度）。板のモデルを使ったときだけ。出せないときは理由を出す */
+function renderGaiko() {
+  const { gaiko, gaikoModel, dirName } = st.res;
+  const box = $('gaiko');
+  if (!gaiko) { box.hidden = true; box.innerHTML = ''; return; }
+  box.hidden = false;
+  const t = gaikoText(gaiko, gaikoModel, dirName);
+  const esc = (x) => x.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+  box.innerHTML = '<h3>板の向き（谷＝カメラの方向に対する角度）</h3>'
+    + '<p class="dim small">上体が谷を向いたままなら外向はこの値と同じ。選手の骨盤・肩の向きは測っていません。</p>'
+    + t.warnings.map((w) => `<p class="warn">${esc(w)}</p>`).join('')
+    + (gaiko.show
+      ? `<ul class="summary">${t.lines.map((l) => `<li>${esc(l)}</li>`).join('')}</ul>`
+      : `<p class="dim small" id="gaiko-reason">この動画では出しません：${esc(t.notes.join('／'))}</p>`)
+    + (t.back ? `<p class="dim small">${esc(t.back)}</p>` : '')
+    + (gaiko.show ? `<ul class="caveat gaiko-notes">${t.notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>` : '');
 }
 
 const PLOT_KEYS = [['incl', '体の傾き'], ['angu', '外傾'], ['shoulder', '肩のラインの傾き']];
@@ -352,6 +467,21 @@ video.addEventListener('seeked', () => { if (video.paused) drawOverlay(); });
 $('btn-play').addEventListener('click', () => {
   if (video.paused) { video.playbackRate = st.rate; video.play(); } else video.pause();
 });
+
+/* 通過の時刻（任意）：選手がカメラの横を通り過ぎる動画で、背中から撮った部分の板の先端・後端を直すのに使う */
+function setPassTime(t) {
+  // 解析の直後は動画の先頭（0 秒）にいるので、押し間違いで全部を背中扱いにしないよう、先頭すぐは受け付けない
+  if (Number.isFinite(t) && t < PASS_MIN) {
+    $('pass-status').textContent = `通過の時刻は ${PASS_MIN} 秒より後にしてください（動画を通過のコマまで進めてから押してください）`;
+    return;
+  }
+  st.passTime = t;
+  if (st.frames) analyze(); else renderTipStatus();
+}
+$('btn-pass').addEventListener('click', () => setPassTime(video.currentTime));
+$('btn-pass-clear').addEventListener('click', () => setPassTime(null));
+$('raw-skis').addEventListener('change', (e) => { st.rawSkis = e.target.checked; drawOverlay(); });
+
 $('scrub').addEventListener('input', (e) => {
   if (!video.duration) return;
   video.pause();
@@ -374,4 +504,5 @@ window.skiCompare = {
     return st.res && { speed: st.speed, rec: st.res.rec, transitions: st.res.seg.transitions.map((i) => st.res.T[i]) };
   },
   drawOverlay,
+  setPassTime,
 };

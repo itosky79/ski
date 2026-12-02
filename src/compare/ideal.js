@@ -10,6 +10,9 @@
  * 関節の左右は<b>人の</b>左右（MediaPipe と同じ）。
  * 足首：外足は outerAnkle、内足は innerFoot に（outerAnkle − outerFoot）を足した点。
  *
+ * 板：2 本の板の先端・後端も同じカメラで写し、skiA0・skiA1・skiB0・skiB1（A／B は 2 本の板、0 先端・1 後端）として持つ。
+ *     「板の向き」（gaiko.js）を、選手と同じ計算でお手本からも出すため（描くのには使わない）。
+ *
  * 位相 0 ＝ 切り替え（u = halfCycle × k）、0.5 ＝ 頂点付近。
  * 続けて 2 ターン（右回り・左回り）を書き出しておき、選手と同じ向きに傾いているほうを使う。
  */
@@ -36,6 +39,25 @@ export class IdealModel {
     this.defaultSpeed = this.model.p.speedKmh;
     this.gates = null;
     this.frames = null;
+    this.skiEnds = null;
+  }
+
+  /** 板のメッシュ（2 本）と、板のローカル座標での先端・後端（板の裏の輪郭の、長手方向のいちばん前・後ろ） */
+  _skiEnds() {
+    if (this.skiEnds) return this.skiEnds;
+    const skis = this.skier.groups.gear.children.filter((o) => o.userData && o.userData.baseOutline);
+    this.skiEnds = skis.map((o) => {
+      const P = o.userData.baseOutline;
+      let zmax = -Infinity, zmin = Infinity;
+      for (let j = 0; j < P.length; j += 3) { zmax = Math.max(zmax, P[j + 2]); zmin = Math.min(zmin, P[j + 2]); }
+      let ty = 0, tn = 0, by = 0, bn = 0;
+      for (let j = 0; j < P.length; j += 3) {
+        if (P[j + 2] > zmax - 0.01) { ty += P[j + 1]; tn++; }
+        if (P[j + 2] < zmin + 0.01) { by += P[j + 1]; bn++; }
+      }
+      return { o, tip: [0, ty / tn, zmax], tail: [0, by / bn, zmin] };
+    });
+    return this.skiEnds;
   }
 
   get speedKmh() { return this.model.p.speedKmh; }
@@ -80,6 +102,12 @@ export class IdealModel {
     // 肘はお手本にないので、肩と手首の中点で代わりにする（描かないが、関節名はそろえておく）
     kp.lel = [(kp.lsh[0] + kp.lwr[0]) / 2, (kp.lsh[1] + kp.lwr[1]) / 2];
     kp.rel = [(kp.rsh[0] + kp.rwr[0]) / 2, (kp.rsh[1] + kp.rwr[1]) / 2];
+    // 板の先端・後端（skier.js は root を原点に置くので、板の位置・向きがそのままワールド座標）
+    this._skiEnds().forEach(({ o, tip, tail }, k) => {
+      const w = (q) => o.position.clone().set(q[0], q[1], q[2]).applyQuaternion(o.quaternion).add(o.position);
+      const AB = k ? 'skiB' : 'skiA';
+      kp[AB + '0'] = P(w(tip)); kp[AB + '1'] = P(w(tail));
+    });
     return kp;
   }
 

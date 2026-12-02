@@ -64,6 +64,17 @@
       <label class="filebtn ghost">板のモデルを選ぶ<input type="file" id="ski-file" accept=".onnx" /></label>
       <span id="ski-status" class="dim small">手元に板のモデル（.onnx）があれば、スキー板の先端・後端も重ねて描きます</span>
     </div>
+    <details class="tips">
+      <summary>板のモデルについて</summary>
+      <ul>
+        <li>板のモデルのファイルは、入力 640 の fp32 のもの（約 39 MB）でも、小さい入力 480 の int8 のもの（約 10 MB）でも使えます。
+          入力の大きさはファイルから読みます</li>
+        <li>小さいほうは、私たちの試し（動画 1 本）では板を取る部分がおよそ 2 倍速くなりました。ただし解析の時間の大部分は骨格の検出なので、
+          全体の時間はそれほど縮みません</li>
+        <li>2 つのモデルで、板の線の向きが 10° を超えて違うコマが、およそ 7 コマに 1 コマありました（動画 1 本・55 コマでの試し）</li>
+        <li>計算はふつう CPU（wasm）で行います</li>
+      </ul>
+    </details>
     <div class="row">
       <button id="btn-run" class="primary" disabled>解析する</button>
       <button id="btn-cancel" class="ghost" hidden>やめる</button>
@@ -101,7 +112,21 @@
     <div class="legend">
       <span><span class="sw you"></span>選手（動画から）</span>
       <span><span class="sw model"></span>お手本（同じ位相・足首の中点と体の大きさを合わせて重ねる）</span>
-      <span id="legend-ski" hidden><span class="sw ski-r"></span>右足の板<span class="sw ski-l"></span>左足の板（丸が先端）</span>
+      <span id="legend-ski" hidden><span class="sw ski-r"></span>右足の板<span class="sw ski-l"></span>左足の板（丸が先端。
+        <span class="sw ski-dash"></span>点線と白い輪＝先端と後端を決まりで入れ替えた板）</span>
+    </div>
+    <div class="ski-tools" id="ski-tools" hidden>
+      <div class="row">
+        <span class="lbl-inline">通過の時刻（任意）</span>
+        <button id="btn-pass" class="ghost">今のコマを通過の時刻にする</button>
+        <button id="btn-pass-clear" class="ghost">消す</button>
+        <label class="small"><input type="checkbox" id="raw-skis" /> 板のもとの予測を見る（直す前）</label>
+      </div>
+      <p id="pass-status" class="dim small">通過の時刻：なし</p>
+      <p class="dim small">選手がカメラの横を通り過ぎる動画では、通り過ぎた瞬間のコマで「今のコマを通過の時刻にする」を押してください。
+        その 0.5 秒後からを背中から撮った部分とみなし、板の先端と後端の取り違えを決まりで直します（0.5 秒前までは正面とみなし、直しません）。
+        <b>通り過ぎる動画では、通過の時刻を入れたときだけ背中側を直します。</b>
+        入れないときは、動画のほとんど（8 割以上のコマ）で背中を向けているときだけ直します。</p>
     </div>
   </section>
 
@@ -116,8 +141,10 @@
     </div>
     <div id="warnings"></div>
     <ul id="summary" class="summary"></ul>
+    <div id="gaiko" class="gaiko" hidden></div>
     <p class="caveat">
-      これは<b>画面の上の 2D の角度</b>です。カメラの位置やパンで数度は変わります。骨盤の向き（<b>外向</b>）は 2D の動画からは測れません。
+      これは<b>画面の上の 2D の角度</b>です。カメラの位置やパンで数度は変わります。骨盤・肩の向き（<b>外向</b>）は 2D の動画からは測れません
+      （板の線があるときは、板の向きだけを出します）。
       お手本は力学モデルから作った<b>理想形</b>で、選手を計測した正解ではありません。最後の判断は指導者が行ってください。
     </p>
 
