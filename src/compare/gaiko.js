@@ -69,6 +69,7 @@
  *   合成データでは、差の半分が 斜面の真下のカメラで 3.1° 以下、横 15° で 9.5° 以上、横 30° で 22.7° 以上と、
  *   まとめの外傾の左右差（真下で最大 20°、横 15° で 9〜49°）よりはっきり分かれた（手元の検証、各 24〜48 本）。
  */
+import { PASSBY } from './passby.js';
 
 /** 板の長さ ÷ 体の大きさ（bodySize）。合成データ（基準のカメラ・雑音なし）の中央値 */
 export const K_SKI = { SL: 0.943, GS: 1.096 };
@@ -87,7 +88,7 @@ export const GAIKO_BINS = [
 /* 調整値（手元の検証の数値から決めた） */
 export const MIN_PER_DIR = 4;          // 区間ごと・ターンの向きごとに要る、板が取れたコマの数
 const MAX_BACK = 0.5, WARN_BACK = 0.3;   // 背中向きのコマの割合：これを超えたら出さない／注意
-const TAIL_BACK_S = 0.8;   // 最後の短い背中の部分（区間にしなかったもの）がこれだけ [s] あれば注意（passby.js の SWITCH_S と同じ）
+const TAIL_BACK_S = PASSBY.SWITCH_S;   // 最後の短い背中の部分（区間にしなかったもの）がこれだけ [s] あれば注意（ページの向きの 1 行と同じ値）
 const MAX_CONFLICT = 0.3;              // 左右の板の向きが食い違うコマの割合の上限
 const MAX_CLAMP = 0.1;                 // Δx が板の長さを超えるコマの割合の上限
 const OFFAXIS_WARN = 10, OFFAXIS_STOP = 20;   // 右ターンと左ターンの差の半分 [deg]

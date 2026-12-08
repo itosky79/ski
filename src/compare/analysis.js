@@ -264,14 +264,21 @@ export const fmtDeg = (x) => { const d = Math.round(x); return `${d < 0 ? '−' 
  * そのときは注意を出し、左右差は技術の違いとしては言わない。
  * skiDiff：板の向き（gaiko.js）の右ターンと左ターンの差 [deg]。板の向きの欄が「カメラが外れている」と判定したときだけ渡す。
  *   角度の左右差が 15° 以内でも、これがあれば同じ注意を出す（板の向きの欄と言うことをそろえる）。
+ * この判定は by によらず、画面の傾きの向き（sgn）で分けて見る（カメラの位置による偏りは画面の左右についてくるため）。
+ * split：撮った向きの欄の名前（'view' など。+1 正面、−1 背中、0 不明）。渡すと、正面のコマと背中のコマで別々に判定し、
+ *   どちらかで 15° を超えたら注意を出す（通り過ぎる動画では、前半と後半で画面の偏りが打ち消し合うことがあるため）。
+ *   どのコマも向き不明なら、全部をまとめて判定する。
  * 戻り値の offAxis：'angles'（角度の左右差から）／'skis'（板の向きから）／null
  */
-export function summarize(rec, dirName, { skiDiff = null, by = 'sgn' } = {}) {
+export function summarize(rec, dirName, { skiDiff = null, by = 'sgn', split = null } = {}) {
   const out = [], warnings = [];
   let offAxis = null;
-  for (const key of ['angu', 'incl']) {
-    const a = binStats(rec, 1, 0.4, 0.6, key, by), b = binStats(rec, -1, 0.4, 0.6, key, by);
-    if (a && b && a.n >= MIN_FRAMES && b.n >= MIN_FRAMES && Math.abs(a.you - b.you) > 15) offAxis = 'angles';
+  const groups = split && rec.some((r) => r[split]) ? [rec.filter((r) => r[split] > 0), rec.filter((r) => r[split] < 0)] : [rec];
+  for (const R of groups) {
+    for (const key of ['angu', 'incl']) {
+      const a = binStats(R, 1, 0.4, 0.6, key), b = binStats(R, -1, 0.4, 0.6, key);
+      if (a && b && a.n >= MIN_FRAMES && b.n >= MIN_FRAMES && Math.abs(a.you - b.you) > 15) offAxis = 'angles';
+    }
   }
   if (offAxis) {
     warnings.push('左右のターンで値が大きく違います。カメラが斜面の真下ではなく横から撮っている可能性があります'

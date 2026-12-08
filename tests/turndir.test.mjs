@@ -35,7 +35,7 @@ function run(frames) {
   const lean = tr.P.map((p, i) => (tr.valid[i] ? measures(p).lean : NaN));
   const seg = segmentTurns(tr.T, lean, tr.valid, tr.cuts);
   const vs = viewSegments(frames);
-  return { tr, seg, vs, td: turnDirections(tr.T, seg, vs.view, vs.bounds) };
+  return { tr, seg, vs, td: turnDirections(tr.T, seg, vs.view, vs.gaps) };
 }
 
 test('名前：+1 左ターン（右脚が外）、−1 右ターン（左脚が外）、0 左右不明', () => {
@@ -138,4 +138,54 @@ test('viewStatusText：通り過ぎる動画・正面・手がかりなし', () 
   const f = run(clip([[10, 'F']]));
   assert.ok(viewStatusText(f.vs, { t: null, src: null }, f.td.turns).includes('ずっと正面'));
   assert.ok(viewStatusText(viewSegments([{ t: 0, kp: null }, { t: 1, kp: null }]), { t: null, src: null }, []).includes('決めていません'));
+});
+
+test('正面だけの動画の途中で 1 秒ほど左右を取り違えても、後ろに正面が長く続けば hiddenBack にしない', () => {
+  for (const parts of [[[5, 'F'], [1.0, 'B'], [10, 'F']], [[3, 'F'], [0.9, 'B'], [12, 'F']]]) {
+    const { vs, td } = run(clip(parts));
+    assert.equal(vs.kind, 'front');
+    assert.equal(vs.hiddenBack, null);
+    // 取り違えた部分のターン以外は名前が付く（不明は多くても 1 つ）
+    assert.ok(td.turns.filter((t) => !t.dir).length <= 1, td.turns.map((t) => t.dir).join(','));
+    assert.ok(!viewStatusText(vs, { t: null, src: null }, td.turns).includes('背中から撮ったらしい部分'));
+  }
+});
+
+test('通過の直前から始まる動画（hiddenFront）：冒頭の正面の部分は向き不明、そこをまたぐターンも不明', () => {
+  // 正面 0.9 秒 → 足が切れて 0.3 秒 → 背中 8 秒。正面の部分が短く区間にならないので kind は back
+  const { vs, td } = run(clip([[0.9, 'F'], [0.3, '-'], [8, 'B']]));
+  assert.equal(vs.kind, 'back');
+  assert.ok(vs.hiddenFront && Math.abs(vs.hiddenFront.t1 - 1.2) < 0.1, JSON.stringify(vs.hiddenFront));
+  vs.view.forEach((x, i) => { if (vs.ev[i] > 0) assert.equal(x, 0); });
+  for (const t of td.turns) if (t.t0 < vs.hiddenFront.t1 - 0.05) assert.equal(t.dir, 0);
+  for (const t of td.turns) if (t.t0 > 2) assert.equal(t.dir, -t.sign);
+  assert.ok(viewStatusText(vs, { t: null, src: null }, td.turns).includes('正面から撮ったのかもしれない'));
+  // 背中だけの動画では出ない（ページには限界の断り書きだけ出す）
+  const b = run(clip([[10, 'B']]));
+  assert.equal(b.vs.hiddenFront, null);
+  assert.ok(viewStatusText(b.vs, { t: null, src: null }, b.td.turns).includes('通過の直前から始まる動画'));
+});
+
+test('summarize（split: view）：横から撮っている可能性は、正面・背中の部分ごとに画面の傾き（sgn）で見る', () => {
+  const mk = (biasF, biasB) => {
+    const rec = [];
+    const add = (sgn, turn, view, angu, n) => { for (let i = 0; i < n; i++) rec.push({ ph: 0.4 + 0.2 * i / n, sgn, turn, view, you: { angu, incl: 30, shoulder: 0, hip: 0 }, model: { angu: 20, incl: 30, shoulder: 0, hip: 0 } }); };
+    add(1, 1, 1, biasF[0], 12); add(-1, -1, 1, biasF[1], 12);     // 正面：画面の右へ傾く＝左ターン
+    add(1, -1, -1, biasB[0], 12); add(-1, 1, -1, biasB[1], 12);   // 背中：画面の右へ傾く＝右ターン
+    return rec;
+  };
+  // 画面について同じ偏り（右へ傾くターン 15°、左へ 40°）。人から見た左右で分けると打ち消し合うが、判定は sgn で見るので気づく
+  const same = mk([15, 40], [15, 40]);
+  assert.equal(summarize(same, turnName, { by: 'turn' }).offAxis, 'angles');
+  const s = summarize(same, turnName, { by: 'turn', split: 'view' });
+  assert.equal(s.offAxis, 'angles');
+  assert.ok(!s.items.some((x) => x.includes('左右のターン')), s.items.join('\n'));
+  // 正面と背中で画面の偏りが逆：全部をまとめると打ち消し合うので、部分ごとに見る
+  const opp = mk([15, 40], [40, 15]);
+  assert.equal(summarize(opp, turnName, { by: 'turn' }).offAxis, null);
+  assert.equal(summarize(opp, turnName, { by: 'turn', split: 'view' }).offAxis, 'angles');
+  // 向きの分かるコマがなければ、全部をまとめて見る（以前と同じ）
+  assert.equal(summarize(same.map((r) => ({ ...r, view: 0 })), turnName, { by: 'turn', split: 'view' }).offAxis, 'angles');
+  // 偏りがなければ出さない
+  assert.equal(summarize(mk([30, 32], [31, 30]), turnName, { by: 'turn', split: 'view' }).offAxis, null);
 });

@@ -235,7 +235,7 @@ function analyze() {
   const rec = [];
   for (let i = 0; i < T.length; i++) {
     if (!valid[i] || !Number.isFinite(seg.phase[i])) continue;
-    rec.push({ i, t: T[i], ph: seg.phase[i], sgn: seg.sign[i], turn: td.dir[i], you: measures(P[i], seg.sign[i]) });
+    rec.push({ i, t: T[i], ph: seg.phase[i], sgn: seg.sign[i], turn: td.dir[i], view: td.fv[i], you: measures(P[i], seg.sign[i]) });
   }
   if (rec.length < 10) {
     st.res = null;
@@ -293,18 +293,20 @@ function analyze() {
  * ターンごとの左右（passby.js の turnDirections）。コマの向き：
  *   ・使う人が通過の時刻を入れたら、それより前は正面、後は背中（前後 0.5 秒は不明）。その時刻をまたぐターンは不明
  *   ・使う人が自動の見積もりを「消す」で止めたら、背中の区間のコマは不明（正面の区間だけ名前を付ける）
- *   ・なければ passby.js の区間。区間の切り替わり（bounds）をまたぐターンは不明
+ *   ・なければ passby.js の区間。区間の切り替わりや、末尾・冒頭の向きの怪しい部分の境目（gaps）をまたぐターンは不明
+ * 戻り値：turnDirections の戻り値に、使ったコマの向き fv を足したもの（まとめの「横から撮っている可能性」の判定に使う）
  */
 function turnDirs(frames, T, seg, views, pass) {
-  let fv = views.view, gaps = views.bounds || [];
+  let fv = views.view;
+  let gaps = views.gaps || views.bounds || [];
   if (pass.src === 'user') {
     fv = frames.map((f) => viewAt(f.t, { passTime: pass.t }));
     gaps = [{ ta: pass.t, tb: pass.t }];
   } else if (st.passAutoOff && views.kind === 'passby') {
+    // 境目（gaps）はそのまま：通過をまたぐターンは、正面のコマが多くても不明（区間ごとの扱いをそろえる）
     fv = views.view.map((x) => (x > 0 ? 1 : 0));
-    gaps = [];
   }
-  return turnDirections(T, seg, fv, gaps);
+  return { ...turnDirections(T, seg, fv, gaps), fv };
 }
 
 /**
@@ -399,11 +401,14 @@ function renderResult() {
   // 「横から撮っている可能性」は、まとめと板の向きの欄で同じ判断にする（どちらかが気づいたら両方に出す）
   const gk = st.res.gaiko;
   const skiDiff = gk && gk.offAxisLevel > 0 ? 2 * gk.offAxis : null;
-  const { items, warnings, offAxis } = summarize(rec, dirName, { skiDiff, by: 'turn' });
+  const { items, warnings, offAxis } = summarize(rec, dirName, { skiDiff, by: 'turn', split: 'view' });
   // 向き（通り過ぎる動画か・左右の決め方）は、板のモデルがなくても出す
   const vsEl = $('view-status');
   vsEl.textContent = viewStatusText(st.res.views, st.res.pass, st.res.td.turns, st.passAutoOff);
   vsEl.hidden = false;
+  // 通過の時刻のボタンは、板のモデルがなくても出す（左ターン・右ターンの名前も通過の時刻で決めるので、見積もりを直せるように）
+  $('ski-tools').hidden = false;
+  $('raw-skis').parentElement.hidden = !st.ski;
   $('warnings').innerHTML = warnings.map((w) => `<p class="warn">${w}</p>`).join('');
   $('summary').innerHTML = (items.length ? items : ['お手本との大きな違い（5° 以上）は見つかりませんでした。'])
     .map((t) => `<li>${t}</li>`).join('');

@@ -27,6 +27,9 @@
  *   選手がずっと横向き・小さく写る動画、MediaPipe が長く（背中の区間として数える MIN_BACK_S 秒以上）左右を取り違える動画では誤る。
  *   通過のすぐ後（1 秒ほど）で切った動画は、背中の手がかりが短く、正面だけの動画と見分けられない
  *   （手元の 7 本を通過の 1 秒後で切ると、7 本とも注意なしの 'front'。1.5〜3.5 秒後なら tailBackS か hiddenBack で気づけた）。
+ *   通過の直前から始まる動画は 'back' になる。冒頭の正面の部分は hiddenFront で不明にするが、正面の手がかりがほとんどないと見落とす。
+ *   通り過ぎずに、止まってカメラに背を向けただけの動画も 'passby' になる（見分けていない）。
+ *   'none' のときは、どのターンも左右を決めない（動画全体の多数決で名前を付けると、通り過ぎる動画で半分を取り違えるため。わざとそうしている）。
  */
 
 export const PASSBY = {
@@ -38,6 +41,9 @@ export const PASSBY = {
   MIN_BACK_S: 2.0,    // 背中の区間として数えるのに要る、手がかりのあるコマの長さ [s]（端で 1 秒ほど左右を取り違えただけで
                       // 「通り過ぎた」としないため。これより短い背中の区間は不明）
   HIDDEN_BACK_S: 0.8, // 最後の正面の区間の中に、背中の手がかりが正味これだけ [s] 続く所があれば「背中かもしれない部分」とする
+  HIDDEN_TAIL_S: 2.0, // その続きの終わりが、動画の終わりからこれだけ [s] 以内なら、後ろの正面の手がかりの量によらず使う
+  HEAD_FRONT_S: 0.1,  // 最初の区間が背中のとき、背中の手がかりの続きが始まる前に、正面の手がかりがこれだけ [s] あれば「正面かもしれない部分」
+  HEAD_BACK_RUN_S: 0.2, // 「背中の手がかりの続き」：正面の手がかりを挟まずに、背中の手がかりがこれだけ [s] ある所
 };
 
 /** 1 コマの手がかり：+1 正面、−1 背中、0 なし。kp は { 関節: [x, y, 見えている度合い] } */
@@ -58,18 +64,25 @@ export function facingEvidence(kp, P = PASSBY) {
 
 /**
  * 向きの区間分け。frames：[{ t, kp }]（ページの frames と同じ）。
- * 戻り値：{ kind, passTime, gap, segments: [{ view, i0, i1, t0, t1, nF, nB }], view: [+1|-1|0], ev: [+1|-1|0], tailBackS }
- *   tailBackS：最後の区間より後ろの、短くて区間にしなかった背中の部分の、手がかりのある長さ [s]（なければ 0）
+ * 戻り値：{ kind, passTime, gap, segments: [{ view, i0, i1, t0, t1, nF, nB }], bounds, gaps, view: [+1|-1|0], ev: [+1|-1|0],
+ *           tailBackS, hiddenBack, hiddenFront }
+ *   gaps：ターンを「通過をまたぐ」として不明にする境目 [{ ta, tb }]（bounds に、下の 3 つの境目を足したもの）
+ *   tailBackS：最後の区間より後ろの、短くて区間にしなかった背中の部分の、手がかりのある長さ [s]（なければ 0）。
+ *     SWITCH_S 秒以上なら、その最初の背中の手がかりの MARGIN 秒前から後ろを向き不明にする
  *   hiddenBack：最後の区間が正面のとき、その中で背中の手がかりが正味 HIDDEN_BACK_S 秒以上続く所 { s, t0, t1 }（なければ null）。
  *     通過のすぐ後で切った動画では、背中の手がかりのあとに左右の取り違え（正面に見える手がかり）が続くと、
  *     背中の部分が正面の区間に飲み込まれ、tailBackS も 0 になる。その見落としを拾うためのもの。
+ *     そのあとに正面の手がかりが正味 SWITCH_S 秒以上あり、動画の終わりまで HIDDEN_TAIL_S 秒より離れていれば、途中の取り違えとして使わない。
  *     見つかったら、その始まりの MARGIN 秒前から区間の終わりまでを向き不明（view 0）にする（区間と kind は変えない）
+ *   hiddenFront：最初の区間が背中のとき、その頭に正面の手がかりがある所 { s, t0, t1 }（なければ null）。hiddenBack と対になるもの。
+ *     通過の直前（1〜2 秒前）から始まる動画では、冒頭の正面の部分が短くて区間にならず、背中の区間に飲み込まれる。
+ *     見つかったら、背中の手がかりの続きが始まる所（t1）の MARGIN 秒後までを向き不明にする（区間と kind は変えない）
  */
 export function viewSegments(frames, P = PASSBY) {
   const n = frames.length;
   const T = frames.map((f, i) => (Number.isFinite(f.t) ? f.t : i / 30));
   const ev = frames.map((f) => facingEvidence(f.kp, P));
-  const empty = { kind: 'none', passTime: null, gap: null, segments: [], bounds: [], view: new Array(n).fill(0), ev, tailBackS: 0, hiddenBack: null };
+  const empty = { kind: 'none', passTime: null, gap: null, segments: [], bounds: [], gaps: [], view: new Array(n).fill(0), ev, tailBackS: 0, hiddenBack: null, hiddenFront: null };
   if (n < 2) return empty;
   // 1 コマの重み＝そのコマが受け持つ時間（取る間隔を変えても同じ秒数で効くように）
   const w = T.map((t, i) => Math.max(0, ((T[Math.min(n - 1, i + 1)] - T[Math.max(0, i - 1)]) / 2)));
@@ -132,9 +145,14 @@ export function viewSegments(frames, P = PASSBY) {
     for (let i = 0; i < n; i++) if (T[i] > bd.ta - P.MARGIN && T[i] < bd.tb + P.MARGIN) view[i] = 0;
   }
 
-  // 最後の正面の区間の中の、背中の手がかりの正味（背中 − 正面、手がかりのある秒数）がいちばん大きくなる続き
+  // ターンを「通過をまたぐ」として不明にする境目（区間の切り替わりに、下の隠れた正面・背中と、末尾の短い背中の始まりを足す）
+  const gaps = bounds.map((bd) => ({ ta: bd.ta, tb: bd.tb }));
+  const lastSeg = merged[merged.length - 1], firstSeg = merged[0];
+
+  // 最後の正面の区間の中の、背中の手がかりの正味（背中 − 正面、手がかりのある秒数）がいちばん大きくなる続き。
+  // ただし、そのあとに正面の手がかりが正味 SWITCH_S 秒以上続き、しかも動画の終わりまで HIDDEN_TAIL_S 秒より離れているときは、
+  // 途中の左右の取り違えとみなして使わない（正面だけの動画の途中の取り違えで、残りのターンを全部「不明」にしないため）
   let hiddenBack = null;
-  const lastSeg = merged[merged.length - 1];
   if (lastSeg.view > 0) {
     let cur = 0, s0 = lastSeg.i0, best = 0, b0 = -1, b1 = -1;
     for (let i = lastSeg.i0; i <= lastSeg.i1; i++) {
@@ -142,10 +160,44 @@ export function viewSegments(frames, P = PASSBY) {
       cur += ev[i] < 0 ? w[i] : (ev[i] > 0 ? -w[i] : 0);
       if (cur > best) { best = cur; b0 = s0; b1 = i; }
     }
-    if (best >= P.HIDDEN_BACK_S) {
+    let after = 0;
+    for (let i = b1 + 1; i <= lastSeg.i1; i++) after += ev[i] > 0 ? w[i] : (ev[i] < 0 ? -w[i] : 0);
+    const nearEnd = b1 >= 0 && T[n - 1] - T[b1] <= P.HIDDEN_TAIL_S;
+    if (best >= P.HIDDEN_BACK_S && (after < P.SWITCH_S || nearEnd)) {
       while (b0 < b1 && ev[b0] >= 0) b0++;
       hiddenBack = { s: best, t0: T[b0], t1: T[b1] };
       for (let i = 0; i <= lastSeg.i1; i++) if (T[i] > T[b0] - P.MARGIN) view[i] = 0;
+      gaps.push({ ta: T[b0], tb: T[b0] });
+    }
+  }
+  // 末尾の短い背中の部分（tailBackS が SWITCH_S 秒以上）：その最初の背中の手がかりの MARGIN 秒前から後ろは不明。
+  // 区間の切り替わりと同じく、そこをまたぐターンも不明にする
+  if (lastSeg.view > 0 && !hiddenBack && tailBackS >= P.SWITCH_S) {
+    let ib = lastI + 1; while (ib < n && ev[ib] >= 0) ib++;
+    if (ib < n) {
+      for (let i = 0; i < n; i++) if (T[i] > T[ib] - P.MARGIN) view[i] = 0;
+      gaps.push({ ta: T[ib], tb: T[ib] });
+    }
+  }
+  // 隠れた正面（動画の始まり側。hiddenBack と対になるもの）：最初の区間が背中で、その前（動画の頭）から、
+  // 正面の手がかりを挟まない背中の手がかりの続き（HEAD_BACK_RUN_S 秒以上）が始まるまでに、正面の手がかりが
+  // HEAD_FRONT_S 秒以上あれば、通過の直前から始まる動画かもしれない。そこまでと、その MARGIN 秒後までを不明にする
+  // （区間と kind は変えない。本当に背中だけの動画でも、冒頭で左右を取り違えていれば、その部分は不明になる）
+  let hiddenFront = null;
+  if (firstSeg.view < 0) {
+    let fS = 0, runS = 0, r0 = -1, ib = -1;
+    for (let i = 0; i <= firstSeg.i1; i++) {
+      if (ev[i] > 0) { fS += w[i]; runS = 0; r0 = -1; continue; }
+      if (ev[i] < 0) {
+        if (r0 < 0) r0 = i;
+        runS += w[i];
+        if (runS >= P.HEAD_BACK_RUN_S) { ib = r0; break; }
+      }
+    }
+    if (ib > 0 && fS >= P.HEAD_FRONT_S) {
+      hiddenFront = { s: fS, t0: T[0], t1: T[ib] };
+      for (let i = 0; i < n; i++) if (T[i] < T[ib] + P.MARGIN) view[i] = 0;
+      gaps.push({ ta: T[ib], tb: T[ib] });
     }
   }
 
@@ -156,7 +208,7 @@ export function viewSegments(frames, P = PASSBY) {
     passTime = (bounds[0].ta + bounds[0].tb) / 2;
     gap = (bounds[0].tb - bounds[0].ta) / 2;
   } else kind = 'mixed';
-  return { kind, passTime, gap, segments: merged, bounds, view, ev, tailBackS, hiddenBack };
+  return { kind, passTime, gap, segments: merged, bounds, gaps, view, ev, tailBackS, hiddenBack, hiddenFront };
 }
 
 /** 背中の区間の割合（手がかりのある時間のうち、背中の区間に入る時間）。区間で数えるので、1 コマずつの裏返りに左右されにくい */
@@ -232,15 +284,23 @@ export function viewStatusText(vs, pass, turns, autoOff = false) {
     head = `肩・腰の向き：正面 → 背中（カメラの横を通り過ぎる動画のようです。通過は約 ${vs.passTime.toFixed(1)} 秒、自動の見積もり）。${mirror}`;
   } else if (vs.kind === 'front') {
     head = '肩・腰の向き：ずっと正面';
-    const tail = vs.hiddenBack ? `約 ${vs.hiddenBack.t0.toFixed(1)} 秒から後` : (vs.tailBackS >= PASSBY.SWITCH_S ? `最後の約 ${vs.tailBackS.toFixed(1)} 秒` : '');
-    if (tail) head += `。ただし${tail}に、背中から撮ったらしい部分があります（通過のすぐ後で切った動画かもしれません。その部分のターンは「左右不明」）`;
-    else head += '（通過のすぐ後〔1 秒ほど〕で切った動画は、正面だけの動画と見分けられないことがあります）';
   } else if (vs.kind === 'back') {
     head = '肩・腰の向き：ずっと背中（画面の左右が逆なので、左ターン・右ターンもそれに合わせています）';
   } else if (vs.kind === 'mixed') {
     head = `肩・腰の向き：正面と背中が入れ替わる動画です。${mirror}`;
   } else {
     head = '肩・腰の向き：手がかりが足りないため、左ターン・右ターンを決めていません（「左右不明」）';
+  }
+  // 末尾・冒頭の、区間にならなかった部分（入れた通過の時刻があるときは、そちらで決めているので出さない）
+  const lastView = vs.segments.length ? vs.segments[vs.segments.length - 1].view : 0;
+  if (!(pass && pass.src === 'user') && lastView > 0 && vs.kind !== 'passby') {
+    const tail = vs.hiddenBack ? `約 ${vs.hiddenBack.t0.toFixed(1)} 秒から後` : (vs.tailBackS >= PASSBY.SWITCH_S ? `最後の約 ${vs.tailBackS.toFixed(1)} 秒` : '');
+    if (tail) head += `。ただし${tail}に、背中から撮ったらしい部分があります（通過のすぐ後で切った動画かもしれません。その部分のターンは「左右不明」）`;
+    else if (vs.kind === 'front') head += '（通過のすぐ後〔1 秒ほど〕で切った動画は、正面だけの動画と見分けられないことがあります）';
+  }
+  if (!(pass && pass.src === 'user')) {
+    if (vs.hiddenFront) head += `。ただし約 ${vs.hiddenFront.t1.toFixed(1)} 秒までは正面から撮ったのかもしれないので、そこのターンは「左右不明」にしています`;
+    else if (vs.kind === 'back') head += '（通過の直前から始まる動画では、冒頭の正面の部分を見落とし、左右を逆に呼ぶことがあります）';
   }
   return `${head}。${cnt}。`;
 }
