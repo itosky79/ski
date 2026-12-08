@@ -58,6 +58,8 @@ body.compare{overflow:auto;height:auto;min-height:100%}
 .sw{display:inline-block;width:18px;height:4px;border-radius:2px;vertical-align:middle;margin:0 5px 2px 2px}
 .sw.you{background:var(--you)}
 .sw.model{background:var(--model)}
+.sw.ski-r{background:#ffe14d}
+.sw.ski-l{background:#ff6bd6}
 
 /* まとめ */
 .speed-line{font-size:13.5px}
@@ -83,3 +85,15 @@ body.compare{overflow:auto;height:auto;min-height:100%}
 }
 .warn-inline{color:var(--accent-2);font-size:12.5px}
 .pair{display:inline-flex;align-items:center;gap:8px}
+
+/* 板の先端・後端を直した板の印、通過の時刻 */
+.sw.ski-dash{background:repeating-linear-gradient(90deg,#ffe14d 0 4px,transparent 4px 7px)}
+.ski-tools{margin-top:8px;border-top:1px solid var(--panel-b);padding-top:8px}
+.ski-tools p{margin:4px 0}
+
+/* 板の向き */
+.gaiko{margin:10px 0 4px}
+.gaiko h3{font-size:15px;margin:6px 0}
+.gaiko-notes{padding-left:20px}
+.gaiko-notes li{margin:3px 0}
+.gaiko-cam input[type=number]{width:6em;padding:4px 6px;border-radius:6px;border:1px solid var(--panel-b);background:rgba(0,0,0,.25);color:inherit;font:inherit}
