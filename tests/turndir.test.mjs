@@ -21,12 +21,12 @@ function body(lean, view) {
     lkn: at(40, 12 * s), rkn: at(40, -12 * s), lan: at(0, 10 * s), ran: at(0, -10 * s),
   };
 }
-/** 1 ターン 1 秒（傾きの周期 2 秒）。parts は [[秒, 'F'|'B'|'-'], ...] */
-function clip(parts, phase0 = 0.25) {
+/** 1 ターン per 秒（傾きの周期 2 × per 秒、ふだんは 1 秒）。parts は [[秒, 'F'|'B'|'-'], ...]。truth は作ったときの向き */
+function clip(parts, phase0 = 0.25, per = 1) {
   const F = []; let t = 0;
   for (const [sec, v] of parts) {
     const n = Math.round(sec * FPS);
-    for (let i = 0; i < n; i++, t += 1 / FPS) F.push({ t, kp: body(25 * Math.sin(Math.PI * (t - phase0)), v) });
+    for (let i = 0; i < n; i++, t += 1 / FPS) F.push({ t, kp: body(25 * Math.sin(Math.PI * (t - phase0) / per), v), truth: v });
   }
   return F;
 }
@@ -164,6 +164,65 @@ test('通過の直前から始まる動画（hiddenFront）：冒頭の正面の
   const b = run(clip([[10, 'B']]));
   assert.equal(b.vs.hiddenFront, null);
   assert.ok(viewStatusText(b.vs, { t: null, src: null }, b.td.turns).includes('通過の直前から始まる動画'));
+});
+
+test('hiddenFront：冒頭の正面の中に短い左右の取り違えがあっても、正面の部分を切り詰めない', () => {
+  // 取り違え（背中に見える）0.25 秒 → 正面 1.0 秒 → 足が切れて 0.3 秒 → 背中 8 秒
+  for (const parts of [[[0.25, 'B'], [1.0, 'F'], [0.3, '-'], [8, 'B']],
+    [[0.5, 'F'], [0.3, 'B'], [0.6, 'F'], [0.3, '-'], [8, 'B']],
+    [[0.5, 'B'], [0.5, 'F'], [0.3, '-'], [8, 'B']]]) {   // 取り違えが正面と同じ長さでも
+    const { vs, td } = run(clip(parts));
+    const tFront = parts.slice(0, -2).reduce((a, [sec]) => a + sec, 0);   // 正面の部分（と取り違え）の終わり
+    assert.equal(vs.kind, 'back');
+    assert.ok(vs.hiddenFront && Math.abs(vs.hiddenFront.t1 - (tFront + 0.3)) < 0.1, JSON.stringify(vs.hiddenFront));
+    for (const t of td.turns) if (t.t0 < tFront) assert.equal(t.dir, 0, JSON.stringify(t));
+    assert.ok(viewStatusText(vs, { t: null, src: null }, td.turns).includes(`約 ${vs.hiddenFront.t1.toFixed(1)} 秒までは正面`));
+  }
+  // 背中の区間の途中（頭から背中が 3 秒続いた後）の正面に見える取り違えは拾わない
+  assert.equal(run(clip([[3, 'B'], [0.6, 'F'], [8, 'B']])).vs.hiddenFront, null);
+});
+
+test('長めのターン（1.5〜2.5 秒）でも、正面と背中のコマが混ざるターンには名前を付けない（区間にならない部分の境目）', () => {
+  const cases = [
+    [[12, 'F'], [1.2, 'B']], [[12, 'F'], [1.6, 'B']], [[12, 'F'], [1.9, 'B']],   // 末尾の短い背中（tailBackS）
+    [[10, 'F'], [1.2, 'B'], [1.0, 'F']],                                         // hiddenBack
+    [[1.0, 'F'], [0.3, '-'], [10, 'B']], [[1.5, 'F'], [12, 'B']],                 // hiddenFront
+  ];
+  let named = 0;
+  for (const per of [1.5, 2, 2.5]) for (let ph = 0; ph < 2.5; ph += 0.25) for (const parts of cases) {
+    const F = clip(parts, ph, per);
+    const { td, vs } = run(F);
+    // 末尾の短い背中：その最初の背中のコマの MARGIN 秒前から後ろは向き不明
+    if (parts.length === 2 && parts[1][1] === 'B' && vs.kind === 'front') F.forEach((x, i) => { if (x.t > parts[0][0] - 0.45) assert.equal(vs.view[i], 0); });
+    for (const t of td.turns) {
+      if (!t.dir) continue;
+      named++;
+      let f = 0, b = 0;
+      for (let i = t.a; i < t.b; i++) { if (F[i].truth === 'F') f++; else if (F[i].truth === 'B') b++; }
+      assert.ok(!(f && b), `per ${per} ph ${ph} ${JSON.stringify(parts)}: ${t.t0.toFixed(2)}〜${t.t1.toFixed(2)} 秒のターン（正面 ${f}・背中 ${b} コマ）に名前`);
+    }
+  }
+  assert.ok(named > 300, String(named));
+});
+
+test('summarize（passby）：通り過ぎる動画では、角度の左右差が小さくても左右差の項目を出さずに注意を出す', () => {
+  const rec = [];
+  const add = (sgn, turn, view, angu, n) => { for (let i = 0; i < n; i++) rec.push({ ph: 0.3 + 0.4 * i / n, sgn, turn, view, you: { angu, incl: 30, shoulder: 0, hip: 0 }, model: { angu: 20, incl: 30, shoulder: 0, hip: 0 } }); };
+  // 左ターン 15°／右ターン 27°（差 12°：15° のしきい値より小さいので 'angles' にはならない）
+  add(1, 1, 1, 15, 20); add(-1, -1, 1, 27, 20);
+  const plain = summarize(rec, turnName, { by: 'turn', split: 'view' });
+  assert.equal(plain.offAxis, null);
+  assert.ok(plain.items.some((x) => x.includes('左右のターンで外傾')), plain.items.join('\n'));
+  const s = summarize(rec, turnName, { by: 'turn', split: 'view', passby: true });
+  assert.equal(s.offAxis, 'passby');
+  assert.ok(!s.items.some((x) => x.includes('左右のターン')), s.items.join('\n'));
+  assert.ok(s.warnings.some((w) => w.includes('通り過ぎる動画')), s.warnings.join('\n'));
+  const m = summarize(rec, turnName, { by: 'turn', split: 'view', passby: 'maybe' });
+  assert.equal(m.offAxis, 'passby');
+  assert.ok(!m.items.some((x) => x.includes('左右のターン')) && m.warnings.some((w) => w.includes('かもしれません')), m.warnings.join('\n'));
+  // 角度の左右差から気づいたときは、そちらの注意を出す（offAxis は 'angles'）
+  const big = rec.map((r) => (r.sgn < 0 ? { ...r, you: { ...r.you, angu: 40 } } : r));
+  assert.equal(summarize(big, turnName, { by: 'turn', split: 'view', passby: true }).offAxis, 'angles');
 });
 
 test('summarize（split: view）：横から撮っている可能性は、正面・背中の部分ごとに画面の傾き（sgn）で見る', () => {

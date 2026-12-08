@@ -447,7 +447,7 @@ export function gaikoText(gk, model, dirName, { pageOffAxis = false } = {}) {
   if (!gk.show) return { lines: [], notes: gk.reasons.slice(), warnings: gk.warnings.slice(), back };
   const warnings = gk.warnings.slice();
   if (pageOffAxis && !gk.offAxisLevel) {
-    warnings.push(`上の注意（左右のターンで外傾などが大きく違う）が出ています。板の向きの左右の差は約 ${Math.round(2 * (gk.offAxis || 0))}° で、`
+    warnings.push(`上の注意（左右のターンで外傾などが大きく違う。カメラが横から撮っている可能性）が出ています。板の向きの左右の差は約 ${Math.round(2 * (gk.offAxis || 0))}° で、`
       + `この欄の注意の基準（${2 * OFFAXIS_WARN}°）以下ですが、左右の滑りの違いかカメラの向きかは分けられません。`
       + '左右それぞれの値（［ ］の中）は比べず、左右の平均だけを見てください');
   }

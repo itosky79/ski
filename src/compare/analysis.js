@@ -267,10 +267,14 @@ export const fmtDeg = (x) => { const d = Math.round(x); return `${d < 0 ? '−' 
  * この判定は by によらず、画面の傾きの向き（sgn）で分けて見る（カメラの位置による偏りは画面の左右についてくるため）。
  * split：撮った向きの欄の名前（'view' など。+1 正面、−1 背中、0 不明）。渡すと、正面のコマと背中のコマで別々に判定し、
  *   どちらかで 15° を超えたら注意を出す（通り過ぎる動画では、前半と後半で画面の偏りが打ち消し合うことがあるため）。
- *   どのコマも向き不明なら、全部をまとめて判定する。
- * 戻り値の offAxis：'angles'（角度の左右差から）／'skis'（板の向きから）／null
+ *   向き不明（0）のコマはどちらにも入れない。どちらのまとまりも MIN_FRAMES に届かなければ判定は出ない
+ *   （向きの分かるコマがわずかしかないときなど）。どのコマも向き不明なときだけ、全部をまとめて判定する。
+ * passby：カメラの横を通り過ぎる動画か（true／'maybe'＝そうかもしれない／false。ページの向きの判定、または入れた通過の時刻から）。
+ *   カメラが斜面の真下にないことが分かっている（かもしれない）ので、角度・板の向きの左右差が小さくても、
+ *   左右差の項目は出さずに注意を出す（板の向きの欄と判断をそろえる）。
+ * 戻り値の offAxis：'angles'（角度の左右差から）／'skis'（板の向きから）／'passby'（通り過ぎる動画だから）／null
  */
-export function summarize(rec, dirName, { skiDiff = null, by = 'sgn', split = null } = {}) {
+export function summarize(rec, dirName, { skiDiff = null, passby = false, by = 'sgn', split = null } = {}) {
   const out = [], warnings = [];
   let offAxis = null;
   const groups = split && rec.some((r) => r[split]) ? [rec.filter((r) => r[split] > 0), rec.filter((r) => r[split] < 0)] : [rec];
@@ -281,8 +285,14 @@ export function summarize(rec, dirName, { skiDiff = null, by = 'sgn', split = nu
     }
   }
   if (offAxis) {
-    warnings.push('左右のターンで値が大きく違います。カメラが斜面の真下ではなく横から撮っている可能性があります'
-      + '（左右差の判断は控えてください）');
+    warnings.push(`${split ? '正面から撮った部分か背中から撮った部分で、' : ''}左右のターンの値（頂点付近の外傾か体の傾き）が大きく違います。`
+      + 'カメラが斜面の真下ではなく横から撮っている可能性があります（左右差の判断は控えてください）');
+  } else if (passby) {
+    offAxis = 'passby';
+    warnings.push((passby === 'maybe'
+      ? 'カメラの横を通り過ぎる動画かもしれません（上の「肩・腰の向き」）。そうなら、カメラが斜面の真下にないので、'
+      : 'カメラの横を通り過ぎる動画なので、カメラが斜面の真下にありません。')
+      + '左右のターンでカメラから見た角度が違うため、左右のターンの差は技術の違いとしては出していません（左右差の判断は控えてください）');
   } else if (Number.isFinite(skiDiff)) {
     offAxis = 'skis';
     warnings.push(`右ターンと左ターンで板の向きが約 ${Math.round(skiDiff)}° 違います（下の「板の向き」）。`

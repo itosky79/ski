@@ -22,7 +22,7 @@ import { drawSkeleton, drawPhasePlot, drawSkis, COLORS } from './draw.js';
 import { loadSkiModel, detectSkis, releaseSkiModel, skiReport } from './skis.js';
 import { createMotionProbe, fixSkisSequence, viewAt } from './tipfix.js';
 import { gaikoGuide, gaikoText, skisOf } from './gaiko.js';
-import { viewSegments, backShare, turnDirections, turnName, outerLeg, viewStatusText } from './passby.js';
+import { PASSBY, viewSegments, backShare, turnDirections, turnName, outerLeg, viewStatusText } from './passby.js';
 
 const STEP = 1 / 30;          // 骨格を取る間隔 [s]
 const SKI_EVERY = 3;          // 板はこのコマ数おきに取る（重いので）
@@ -113,6 +113,7 @@ function skisAt(i) {
 function loadVideoURL(url) {
   st.frames = null; st.res = null; st.passTime = null; st.passAutoOff = false; st.camDist = null;
   $('cam-dist').value = '';
+  if (!st.ski) $('ski-tools').hidden = true;   // 板のモデルがなければ、解析するまで通過のボタンは出さない
   renderTipStatus();
   video.src = url;
   video.playbackRate = st.rate;
@@ -352,8 +353,18 @@ function fixSkiTips(frames, views, pass) {
 }
 
 /** 区間の説明（例：正面 0.0〜9.4 秒・背中 9.6〜20.5 秒） */
-function segText(views) {
-  return views.segments.map((s) => `${s.view > 0 ? '正面' : '背中'} ${s.t0.toFixed(1)}〜${s.t1.toFixed(1)} 秒`).join('・');
+function segText(views, user = false) {
+  const segs = views.segments.map((s) => `${s.view > 0 ? '正面' : '背中'} ${s.t0.toFixed(1)}〜${s.t1.toFixed(1)} 秒`).join('・');
+  // 区間にならなかった冒頭・末尾の部分（向きの 1 行と同じもの。入れた通過の時刻があるときは使わないので出さない）
+  if (user) return segs;
+  const extra = [];
+  if (views.hiddenFront) extra.push(`${views.hiddenFront.t1.toFixed(1)} 秒までは正面かもしれないので向き不明`);
+  const last = views.segments[views.segments.length - 1];
+  if (last && last.view > 0) {
+    if (views.hiddenBack) extra.push(`${views.hiddenBack.t0.toFixed(1)} 秒から後は背中かもしれないので向き不明`);
+    else if (views.tailBackS >= PASSBY.SWITCH_S) extra.push(`最後の約 ${views.tailBackS.toFixed(1)} 秒は背中らしいので向き不明`);
+  }
+  return segs + (extra.length ? `（ただし ${extra.join('、')}）` : '');
 }
 
 /** 通過の時刻と、板の先端・後端を直した結果を、通過の時刻の欄に出す */
@@ -374,10 +385,10 @@ function renderTipStatus() {
   else if (st.passAutoOff) pt = '通過の時刻：なし（自動の見積もりは使わない設定です）';
   else pt = '通過の時刻：なし';
   const kindText = { front: 'ずっと正面', back: 'ずっと背中', passby: '正面 → 背中（通り過ぎる動画）', mixed: '正面と背中が入れ替わる', none: '向きの手がかりが足りない' }[v.kind];
-  const segs = v.segments.length ? `［向き：${kindText}。${segText(v)}］` : `［向き：${kindText}］`;
+  const segs = v.segments.length ? `［向き：${kindText}。${segText(v, pass.src === 'user')}］` : `［向き：${kindText}］`;
   if (!tp) { el.textContent = `${pt}　${segs}`; return; }
   const how = tp.mode === 'pass' ? 'この時刻の 0.5 秒後からを背中とみなして直しました'
-    : tp.mode === 'seg' ? '背中の区間だけを直しました（正面の区間と、切り替わりの前後 0.5 秒は直していません）'
+    : tp.mode === 'seg' ? '背中の区間だけを直しました（正面の区間と、向きの分からない部分〔切り替わりの前後 0.5 秒など〕は直していません）'
       : tp.mode === 'off' ? '自動の見積もりを使っていないので、直していません'
         : '背中の区間がないので、直していません';
   el.textContent = `${pt}　${segs}　${how}。決まりで先端・後端を入れ替えた板：${tp.swapped} 本（板を取ったコマ ${tp.n}）`;
@@ -401,7 +412,13 @@ function renderResult() {
   // 「横から撮っている可能性」は、まとめと板の向きの欄で同じ判断にする（どちらかが気づいたら両方に出す）
   const gk = st.res.gaiko;
   const skiDiff = gk && gk.offAxisLevel > 0 ? 2 * gk.offAxis : null;
-  const { items, warnings, offAxis } = summarize(rec, dirName, { skiDiff, by: 'turn', split: 'view' });
+  // カメラの横を通り過ぎる動画（向きの判定が 'passby'・'mixed'、または通過の時刻を入れた動画）は、カメラが斜面の真下にない
+  // （板の向きの欄も同じ理由で出さないか、注意を出す）。左右のターンでカメラから見た角度が違うので、左右差は技術の違いとしては言わない。
+  // 区間にならなかった冒頭の正面・末尾の背中の部分（hiddenFront・hiddenBack・tailBackS）があるときは「かもしれない」として同じにする
+  const vw = st.res.views;
+  const passby = (vw.kind === 'passby' || vw.kind === 'mixed' || !!(st.res.pass && st.res.pass.src === 'user')) ? true
+    : (vw.hiddenFront || vw.hiddenBack || vw.tailBackS >= PASSBY.SWITCH_S) ? 'maybe' : false;
+  const { items, warnings, offAxis } = summarize(rec, dirName, { skiDiff, passby, by: 'turn', split: 'view' });
   // 向き（通り過ぎる動画か・左右の決め方）は、板のモデルがなくても出す
   const vsEl = $('view-status');
   vsEl.textContent = viewStatusText(st.res.views, st.res.pass, st.res.td.turns, st.passAutoOff);
@@ -586,7 +603,7 @@ $('btn-pass-clear').addEventListener('click', () => {
   const pass = st.res && st.res.pass;
   if (pass && pass.src === 'auto') { setPassAuto(false); return; }
   $('pass-status').textContent = st.passAutoOff
-    ? '通過の時刻：なし（自動の見積もりは使わない設定です。戻すときは「自動の推定を使う」を押してください）'
+    ? '通過の時刻：なし（自動の見積もりは使わない設定です。戻すときは「自動の見積もりを使う」を押してください）'
     : '通過の時刻：なし（入れた時刻も自動の見積もりもないので、消すものはありません）';
 });
 $('btn-pass-auto').addEventListener('click', () => setPassAuto(true));
