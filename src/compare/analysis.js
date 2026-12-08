@@ -219,7 +219,8 @@ export function rollingSize(T, P, valid) {
   return sz.map((_, i) => median(sz.slice(Math.max(0, i - h), i + h + 1)));
 }
 
-/** 選手が画面の方を向いているか（人の左肩が画面の右にあれば正面を向いている） */
+/** 選手が画面の方を向いているか（人の左肩が画面の右にあれば正面を向いている）。動画全体で 1 つ。
+ *  ページの左右の名前はこれではなく、ターンごとに passby.js の turnDirections で決める（通り過ぎる動画では前後で左右が逆になるため） */
 export function facingCamera(P, valid) {
   const d = P.filter((_, i) => valid[i]).map((p) => p.lsh[0] - p.rsh[0]);
   return (median(d) || 0) >= 0;
@@ -229,10 +230,11 @@ export function facingCamera(P, valid) {
 
 /**
  * 位相の区間ごとの平均。rec は [{ ph, sgn, you: measures, model: measures }]
+ * by：分ける欄（'sgn' 画面の傾きの向き。'turn' なら人から見たターンの向き：+1 左、−1 右、0 不明）
  * 戻り値：{ n, you, model }（区間に入るコマがなければ null）
  */
-export function binStats(rec, sgn, lo, hi, key) {
-  const R = rec.filter((r) => r.sgn === sgn && r.ph >= lo && r.ph < hi);
+export function binStats(rec, sgn, lo, hi, key, by = 'sgn') {
+  const R = rec.filter((r) => r[by] === sgn && r.ph >= lo && r.ph < hi);
   if (!R.length) return null;
   return { n: R.length, you: mean(R.map((r) => r.you[key])), model: mean(R.map((r) => r.model[key])) };
 }
@@ -251,7 +253,10 @@ export const fmtDeg = (x) => { const d = Math.round(x); return `${d < 0 ? '−' 
 
 /**
  * いちばん大きな違いを、ことばで最大 4 つ。
- * dirName(sgn) はターンの向きの名前（'左ターン' など）。
+ * dirName(g) はターンの向きの名前（'左ターン' など）。g は by で選んだ欄の値。
+ * by：左右を分ける欄。'sgn'（画面の傾きの向き）か 'turn'（人から見たターンの向き。通り過ぎる動画では画面の左右が
+ *   前半と後半で逆になるので、ページは 'turn' を使う）。'turn' が 0（左右不明）のコマは、左右の比べには使わず、
+ *   左右をまとめた値（外傾・体の傾きのずれ）にだけ入れる。
  * 戻り値：{ items: [文], warnings: [文] }
  *
  * 左右のターンで頂点付近の外傾か体の傾きが 15° 以上違うときは、カメラが斜面の真下ではなく
@@ -261,11 +266,11 @@ export const fmtDeg = (x) => { const d = Math.round(x); return `${d < 0 ? '−' 
  *   角度の左右差が 15° 以内でも、これがあれば同じ注意を出す（板の向きの欄と言うことをそろえる）。
  * 戻り値の offAxis：'angles'（角度の左右差から）／'skis'（板の向きから）／null
  */
-export function summarize(rec, dirName, { skiDiff = null } = {}) {
+export function summarize(rec, dirName, { skiDiff = null, by = 'sgn' } = {}) {
   const out = [], warnings = [];
   let offAxis = null;
   for (const key of ['angu', 'incl']) {
-    const a = binStats(rec, 1, 0.4, 0.6, key), b = binStats(rec, -1, 0.4, 0.6, key);
+    const a = binStats(rec, 1, 0.4, 0.6, key, by), b = binStats(rec, -1, 0.4, 0.6, key, by);
     if (a && b && a.n >= MIN_FRAMES && b.n >= MIN_FRAMES && Math.abs(a.you - b.you) > 15) offAxis = 'angles';
   }
   if (offAxis) {
@@ -277,8 +282,7 @@ export function summarize(rec, dirName, { skiDiff = null } = {}) {
       + 'カメラが斜面の真下ではなく横から撮っている可能性があります（左右差の判断は控えてください）');
   }
   const both = (lo, hi, key) => {
-    const a = binStats(rec, 1, lo, hi, key), b = binStats(rec, -1, lo, hi, key);
-    const parts = [a, b].filter((x) => x && x.n >= MIN_FRAMES);
+    const parts = [1, -1, 0].map((g) => binStats(rec, g, lo, hi, key, by)).filter((x) => x && x.n >= MIN_FRAMES);
     if (!parts.length) return null;
     const n = parts.reduce((s, x) => s + x.n, 0);
     const w = (k) => parts.reduce((s, x) => s + x[k] * x.n, 0) / n;
@@ -312,7 +316,7 @@ export function summarize(rec, dirName, { skiDiff = null } = {}) {
   }
   // 左右差（お手本は左右対称なので、選手の左右の差をそのまま見る）
   for (const [key, name, lim] of offAxis ? [] : [['shoulder', '肩のラインの傾き', 8], ['angu', '外傾', 8], ['hip', '腰のラインの傾き', 8]]) {
-    const a = binStats(rec, 1, 0.3, 0.7, key), b = binStats(rec, -1, 0.3, 0.7, key);
+    const a = binStats(rec, 1, 0.3, 0.7, key, by), b = binStats(rec, -1, 0.3, 0.7, key, by);
     if (!a || !b || a.n < MIN_FRAMES || b.n < MIN_FRAMES) continue;
     const d = a.you - b.you;
     if (Math.abs(d) >= lim) {

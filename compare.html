@@ -135,6 +135,7 @@
   <section class="cmp-card" id="sec-result" hidden>
     <h2>3. 違いのまとめ</h2>
     <p id="speed-line" class="speed-line"></p>
+    <p id="view-status" class="dim small" hidden></p>
     <div class="row">
       <span class="lbl-inline">お手本の速さを手で変える</span>
       <input type="range" id="speed" min="25" max="80" step="1" value="45" aria-label="お手本の速さ" />
@@ -163,7 +164,8 @@
     </p>
 
     <h3>位相ごとの比べ（切り替え → 頂点 → 切り替え）</h3>
-    <p class="dim small">点＝選手（位相 0.1 ごとの平均、細い点は 1 コマずつ）、線＝お手本。左右のターンを分けて描きます。</p>
+    <p class="dim small">点＝選手（位相 0.1 ごとの平均、細い点は 1 コマずつ）、線＝お手本。左右のターンを分けて描きます
+      （背中から撮った部分は画面の左右が逆なので、ターンごとに決めます。通過をまたぐなど決められないターンは「左右不明」にまとめます）。</p>
     <div class="plots" id="plots"></div>
     <details class="tips">
       <summary>角度の決め方</summary>

@@ -8,6 +8,7 @@
  *   3. 動画に選手（オレンジ）とお手本（水色）を重ねて再生。下に位相ごとのグラフと、ことばのまとめ
  *
  * 肩・腰の向きを区間に分け（passby.js）、カメラの横を通り過ぎる動画なら通過の時刻を見積もる。
+ * 左ターン・右ターン（外脚）の名前は、ターンごとにその区間の向きで決める（背中から撮った部分は画面の左右が逆）。
  * 板のモデルを読んだときは、板の先端・後端の取り違えを決まりで直し（tipfix.js）、
  * 板の向き（谷＝カメラの方向に対する角度）を選手とお手本で同じ計算で出す（gaiko.js）。
  * カメラまでの距離を入れると、カメラの向きを変えて追ったことによる板の向きのずれを足し戻す（gaiko.js）。
@@ -15,13 +16,13 @@
  * 試験用に window.skiCompare から、骨格を外から入れて解析できる（analyzeFrames）。
  */
 import { loadLandmarker, extractPoses } from './pose.js';
-import { buildTrack, measures, segmentTurns, rollingSize, facingCamera, ankleMid, apexLean, summarize, fmtDeg } from './analysis.js';
+import { buildTrack, measures, segmentTurns, rollingSize, ankleMid, apexLean, summarize, fmtDeg } from './analysis.js';
 import { IdealModel, SPEED_MIN, SPEED_MAX } from './ideal.js';
 import { drawSkeleton, drawPhasePlot, drawSkis, COLORS } from './draw.js';
 import { loadSkiModel, detectSkis, releaseSkiModel, skiReport } from './skis.js';
 import { createMotionProbe, fixSkisSequence, viewAt } from './tipfix.js';
 import { gaikoGuide, gaikoText, skisOf } from './gaiko.js';
-import { viewSegments, backShare } from './passby.js';
+import { viewSegments, backShare, turnDirections, turnName, outerLeg, viewStatusText } from './passby.js';
 
 const STEP = 1 / 30;          // 骨格を取る間隔 [s]
 const SKI_EVERY = 3;          // 板はこのコマ数おきに取る（重いので）
@@ -223,17 +224,18 @@ function analyze() {
   const lean = P.map((p, i) => (valid[i] ? measures(p).lean : NaN));
   const seg = segmentTurns(T, lean, valid, cuts);
   const sizes = rollingSize(T, P, valid);
-  const facing = facingCamera(P, valid);
   // 正面・背中の区間と、通過の時刻（使う人が入れた時刻が優先。なければ自動の見積もり）
   const views = viewSegments(frames);
   const pass = passOf(views);
   const tips = fixSkiTips(frames, views, pass);
+  // ターンごとの左右（背中から撮った部分は画面の左右が逆。通過をまたぐ・向きが分からないターンは「左右不明」）
+  const td = turnDirs(frames, T, seg, views, pass);
 
   // 選手の値（位相が付いたコマだけ）
   const rec = [];
   for (let i = 0; i < T.length; i++) {
     if (!valid[i] || !Number.isFinite(seg.phase[i])) continue;
-    rec.push({ i, t: T[i], ph: seg.phase[i], sgn: seg.sign[i], you: measures(P[i], seg.sign[i]) });
+    rec.push({ i, t: T[i], ph: seg.phase[i], sgn: seg.sign[i], turn: td.dir[i], you: measures(P[i], seg.sign[i]) });
   }
   if (rec.length < 10) {
     st.res = null;
@@ -264,7 +266,9 @@ function analyze() {
     byFrame[r.i] = r;
   }
 
-  const dirName = (sgn) => (((sgn > 0) === facing) ? '左ターン' : '右ターン');
+  // rec の turn（人から見たターンの向き）の名前。お手本の重ね方（ideal.at）と角度の符号は画面の傾き（sgn）のままでよい
+  // （背中から撮った姿は、正面から撮った反対の向きのターンを左右に映したものとほぼ同じ形になるため。カメラの高さの違いは残る）
+  const dirName = turnName;
 
   // 板の向き（板の線があるときだけ）。お手本は、選手の値を出したのと同じコマで、お手本の板を同じ画面に写し、
   // 同じ位相・ターンの向き・体の大きさ・K で同じ計算に通す（お手本だけ 3D から出すと、計算の違いで数度ずれるため）
@@ -280,9 +284,27 @@ function analyze() {
     const mTrack = { P: frames.map((_, i) => (byFrame[i] ? byFrame[i].Q : null)), valid: frames.map((_, i) => !!byFrame[i]) };
     gaikoModel = gaikoGuide({ frames: mFrames, track: mTrack, seg, sizes, disc: st.disc, only: used });
   }
-  st.res = { T, P, valid, seg, rec, byFrame, facing, dirName, target, cuts, gaiko, gaikoModel, tips, views, pass };
+  st.res = { T, P, valid, seg, rec, byFrame, dirName, td, target, cuts, gaiko, gaikoModel, tips, views, pass };
   renderResult();
   drawOverlay();
+}
+
+/**
+ * ターンごとの左右（passby.js の turnDirections）。コマの向き：
+ *   ・使う人が通過の時刻を入れたら、それより前は正面、後は背中（前後 0.5 秒は不明）。その時刻をまたぐターンは不明
+ *   ・使う人が自動の見積もりを「消す」で止めたら、背中の区間のコマは不明（正面の区間だけ名前を付ける）
+ *   ・なければ passby.js の区間。区間の切り替わり（bounds）をまたぐターンは不明
+ */
+function turnDirs(frames, T, seg, views, pass) {
+  let fv = views.view, gaps = views.bounds || [];
+  if (pass.src === 'user') {
+    fv = frames.map((f) => viewAt(f.t, { passTime: pass.t }));
+    gaps = [{ ta: pass.t, tb: pass.t }];
+  } else if (st.passAutoOff && views.kind === 'passby') {
+    fv = views.view.map((x) => (x > 0 ? 1 : 0));
+    gaps = [];
+  }
+  return turnDirections(T, seg, fv, gaps);
 }
 
 /**
@@ -377,7 +399,11 @@ function renderResult() {
   // 「横から撮っている可能性」は、まとめと板の向きの欄で同じ判断にする（どちらかが気づいたら両方に出す）
   const gk = st.res.gaiko;
   const skiDiff = gk && gk.offAxisLevel > 0 ? 2 * gk.offAxis : null;
-  const { items, warnings, offAxis } = summarize(rec, dirName, { skiDiff });
+  const { items, warnings, offAxis } = summarize(rec, dirName, { skiDiff, by: 'turn' });
+  // 向き（通り過ぎる動画か・左右の決め方）は、板のモデルがなくても出す
+  const vsEl = $('view-status');
+  vsEl.textContent = viewStatusText(st.res.views, st.res.pass, st.res.td.turns, st.passAutoOff);
+  vsEl.hidden = false;
   $('warnings').innerHTML = warnings.map((w) => `<p class="warn">${w}</p>`).join('');
   $('summary').innerHTML = (items.length ? items : ['お手本との大きな違い（5° 以上）は見つかりませんでした。'])
     .map((t) => `<li>${t}</li>`).join('');
@@ -392,7 +418,7 @@ function renderResult() {
  * pageOffAxis：まとめが角度の左右差から「横から撮っている可能性」の注意を出したか（この欄にも注意を出す）
  */
 function renderGaiko(pageOffAxis = false) {
-  const { gaiko, gaikoModel, dirName } = st.res;
+  const { gaiko, gaikoModel } = st.res;
   const box = $('gaiko');
   const camOk = !!(gaiko && gaiko.show);
   $('gaiko-cam').hidden = !camOk;
@@ -403,7 +429,8 @@ function renderGaiko(pageOffAxis = false) {
   $('cam-dist-status').textContent = gaiko.camDist
     ? `${gaiko.camDist} m として直した値を出しています`
     : (gaiko.pan ? '入れなければ直しません（上の注意書きに、距離ごとのずれの目安があります）' : '');
-  const t = gaikoText(gaiko, gaikoModel, dirName, { pageOffAxis });
+  // 板の向きは正面から撮ったコマだけで出すので、画面の右へ傾くターン（sgn +1）が左ターン
+  const t = gaikoText(gaiko, gaikoModel, (sgn) => turnName(sgn), { pageOffAxis });
   const esc = (x) => x.replace(/&/g, '&amp;').replace(/</g, '&lt;');
   box.innerHTML = '<h3>板の向き（谷＝カメラの方向に対する角度）</h3>'
     + '<p class="dim small">上体が谷を向いたままなら外向はこの値と同じ。選手の骨盤・肩の向きは測っていません。</p>'
@@ -422,13 +449,16 @@ function renderPlots() {
   const ideal = st.ideal;
   const box = $('plots');
   box.innerHTML = '';
+  // 左右不明のターン（通過をまたぐなど）は、コマがあるときだけ別のグラフにする（角度はターンの内側を + にそろえてあるので、まとめて描ける）
+  const groups = [1, -1, ...(rec.some((r) => r.turn === 0) ? [0] : [])];
   for (const [key, name] of PLOT_KEYS) {
-    for (const sgn of [1, -1]) {
-      const R = rec.filter((r) => r.sgn === sgn);
-      const outer = dirName(sgn) === '左ターン' ? '右脚が外' : '左脚が外';
+    for (const grp of groups) {
+      const R = rec.filter((r) => r.turn === grp);
+      const sgn = grp || 1;
+      const outer = outerLeg(grp);
       const div = document.createElement('div');
       div.className = 'plot';
-      div.innerHTML = `<h4>${name} — ${dirName(sgn)}（${outer}）<span class="dim">　${R.length} コマ</span></h4>`
+      div.innerHTML = `<h4>${name} — ${dirName(grp)}${outer ? `（${outer}）` : ''}<span class="dim">　${R.length} コマ</span></h4>`
         + '<canvas></canvas><div class="dim small hover">&nbsp;</div>';
       box.appendChild(div);
       const canvas = div.querySelector('canvas');
@@ -506,7 +536,7 @@ function drawOverlay(mediaTime) {
   if (!r) { $('readout').textContent = 'このコマはターンの区切りの外です（お手本は重ねません）。'; return; }
   drawSkeleton(ctx, r.Q, COLORS.model, lw, map);
   const f = fmtDeg;
-  $('readout').innerHTML = `${st.res.dirName(r.sgn)}・位相 ${r.ph.toFixed(2)}　`
+  $('readout').innerHTML = `${st.res.dirName(r.turn)}・位相 ${r.ph.toFixed(2)}　`
     + `体の傾き <b class="you">${f(r.you.incl)}</b>／<b class="model">${f(r.model.incl)}</b>　`
     + `外傾 <b class="you">${f(r.you.angu)}</b>／<b class="model">${f(r.model.angu)}</b>　`
     + `肩のライン <b class="you">${f(r.you.shoulder)}</b>／<b class="model">${f(r.model.shoulder)}</b>`

@@ -365,6 +365,9 @@ export function gaikoGuide({ frames, track, seg, sizes, disc, only = null, passT
   if (views && views.kind === 'front' && views.tailBackS >= TAIL_BACK_S && !passLike) {
     // 通過の直後で切った動画は、背中の部分が短くて区間にならず「ずっと正面」になる
     warnings.push(`最後の約 ${views.tailBackS.toFixed(1)} 秒に、背中から撮ったらしい部分があります。カメラの横を通り過ぎる動画なら、この値は使えません（通過の時刻を入れると出さなくなります）`);
+  } else if (views && views.kind === 'front' && views.hiddenBack && !passLike) {
+    // 背中の手がかりのあとに左右の取り違えが続き、背中の部分が正面の区間に飲み込まれたとき（passby.js の hiddenBack。その部分は計算から除いてある）
+    warnings.push(`約 ${views.hiddenBack.t0.toFixed(1)} 秒から後に、背中から撮ったらしい部分があります（その部分は除きました）。カメラの横を通り過ぎる動画なら、この値は使えません（通過の時刻を入れると出さなくなります）`);
   }
   if (views && views.kind === 'none' && backFrac > MAX_BACK) {
     // 区間がないとき views.view はすべて 0（不明）で、背中として数えられてしまうので、理由を分ける
