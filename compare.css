@@ -96,3 +96,4 @@ body.compare{overflow:auto;height:auto;min-height:100%}
 .gaiko h3{font-size:15px;margin:6px 0}
 .gaiko-notes{padding-left:20px}
 .gaiko-notes li{margin:3px 0}
+.gaiko-cam input[type=number]{width:6em;padding:4px 6px;border-radius:6px;border:1px solid var(--panel-b);background:rgba(0,0,0,.25);color:inherit;font:inherit}

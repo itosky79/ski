@@ -117,16 +117,18 @@
     </div>
     <div class="ski-tools" id="ski-tools" hidden>
       <div class="row">
-        <span class="lbl-inline">通過の時刻（任意）</span>
+        <span class="lbl-inline">通過の時刻</span>
         <button id="btn-pass" class="ghost">今のコマを通過の時刻にする</button>
         <button id="btn-pass-clear" class="ghost">消す</button>
+        <button id="btn-pass-auto" class="ghost" hidden>自動の推定を使う</button>
         <label class="small"><input type="checkbox" id="raw-skis" /> 板のもとの予測を見る（直す前）</label>
       </div>
       <p id="pass-status" class="dim small">通過の時刻：なし</p>
-      <p class="dim small">選手がカメラの横を通り過ぎる動画では、通り過ぎた瞬間のコマで「今のコマを通過の時刻にする」を押してください。
-        その 0.5 秒後からを背中から撮った部分とみなし、板の先端と後端の取り違えを決まりで直します（0.5 秒前までは正面とみなし、直しません）。
-        <b>通り過ぎる動画では、通過の時刻を入れたときだけ背中側を直します。</b>
-        入れないときは、動画のほとんど（8 割以上のコマ）で背中を向けているときだけ直します。</p>
+      <p class="dim small">選手がカメラの横を通り過ぎる動画では、解析のあと、肩・腰の向きが正面から背中に変わった所から通過の時刻を自動で見積もります。
+        背中から撮った部分（向きが変わったあとの最初の手がかりのコマの 0.5 秒後から）だけ、板の先端と後端の取り違えを決まりで直します（正面の部分は直しません）。
+        見積もりがずれていたら、通り過ぎた瞬間のコマで「今のコマを通過の時刻にする」を押してください（こちらが優先されます）。
+        通り過ぎない動画なのに見積もりが出たときは「消す」で使わないようにでき、先端・後端の直しも止まります
+        （肩・腰の向きが通り過ぎる動画を示しているときは「板の向き」の欄を出しませんが、「消す」を押すと、背中の部分を除いて注意つきで出します）。</p>
     </div>
   </section>
 
@@ -142,6 +144,18 @@
     <div id="warnings"></div>
     <ul id="summary" class="summary"></ul>
     <div id="gaiko" class="gaiko" hidden></div>
+    <div class="gaiko-cam" id="gaiko-cam" hidden>
+      <div class="row">
+        <span class="lbl-inline">カメラまでの距離（任意）</span>
+        <input type="number" id="cam-dist" min="12" max="1000" step="1" inputmode="decimal" aria-label="カメラから、ターンしている所までのおおよその距離（メートル）" />
+        <span class="small">m</span>
+        <button id="btn-cam-dist" class="ghost">この距離で板の向きを直す</button>
+        <button id="btn-cam-dist-clear" class="ghost">消す</button>
+        <span id="cam-dist-status" class="dim small"></span>
+      </div>
+      <p class="dim small">カメラが横へは動かず、その場で向きだけ変えて選手を追ったときだけ入れてください（12 m 以上）。
+        選手と一緒に横へ動くカメラ（並んで滑りながら撮る・空から追うなど）では、このずれはないので入れないでください。</p>
+    </div>
     <p class="caveat">
       これは<b>画面の上の 2D の角度</b>です。カメラの位置やパンで数度は変わります。骨盤・肩の向き（<b>外向</b>）は 2D の動画からは測れません
       （板の線があるときは、板の向きだけを出します）。
