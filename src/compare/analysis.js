@@ -13,6 +13,7 @@
  *
  * ■ ターンの区切り
  *   体の傾きの符号が変わるところ＝切り替え。0.5 秒より近い往復はノイズとして捨てる。
+ *   切り替えの時刻は、符号が変わる前後 2 コマのあいだを直線で補って 0 になる時刻にする（コマの間に置く）。
  *   切り替えから次の切り替えまでを位相 0 → 1（0.5 がターンの頂点付近）にする。
  *
  * 手順と数値の決め方は Python の試作（YOLO で骨格を取ったもの）と同じ。docs/REFERENCES.md 4.18。
@@ -166,7 +167,10 @@ export function buildTrack(frames, { visMin = VIS_MIN, w = 0, h = 0 } = {}) {
 
 /**
  * 切り替え（体の傾きの符号が変わる時刻）でターンを区切り、位相を付ける。
- * 戻り値：{ transitions: [コマ番号], phase: [0..1 か NaN], sign: [+1|-1]（ターンの向き。画面の右へ傾くターンが +1） }
+ * 戻り値：{ transitions: [コマ番号], times: [切り替えの時刻 s], phase: [0..1 か NaN], sign: [+1|-1]（ターンの向き。画面の右へ傾くターンが +1） }
+ *   transitions は符号が変わった後の最初のコマ。times はその 1 つ前のコマとのあいだで、ならした傾きが 0 になる時刻。
+ *   位相は times から測る。コマ番号のまま測ると、切り替えが平均で約 0.5 コマ遅れ、位相がそろって小さめに出るため
+ *   （お手本と同じ動きの合成データで、位相 0.2 ごとの区間の値が数度ずれた。手元の検証）。
  */
 export function segmentTurns(T, lean, valid, cuts = []) {
   const n = T.length;
@@ -180,24 +184,30 @@ export function segmentTurns(T, lean, valid, cuts = []) {
     if (!tr.length || T[i] - T[tr[tr.length - 1]] > MIN_HALF_TURN) tr.push(i);
     else tr.pop();
   }
+  // 切り替えの時刻：コマ i−1 と i のあいだで、ならした傾きが 0 になる所（直線で補う）
+  const times = tr.map((i) => {
+    const a = ls[i - 1], b = ls[i];
+    const f = a !== b ? Math.min(1, Math.max(0, a / (a - b))) : 0.5;
+    return T[i - 1] + (T[i] - T[i - 1]) * f;
+  });
   // 長すぎる区間は「途中で見失った」とみなす。スロー撮影では 1 ターンが数秒になるので、
   // 決まった秒数ではなく区間の長さの中央値の 2 倍を上限にする（少なくとも 2.5 秒）
   const durs = [];
-  for (let k = 1; k < tr.length; k++) durs.push(T[tr[k]] - T[tr[k - 1]]);
+  for (let k = 1; k < tr.length; k++) durs.push(times[k] - times[k - 1]);
   const maxDur = Math.max(2.5, 2 * (median(durs) || 0));
   const phase = new Array(n).fill(NaN);
   const sign = ls.map((x) => (x >= 0 ? 1 : -1));
   for (let k = 1; k < tr.length; k++) {
-    const a = tr[k - 1], b = tr[k];
+    const a = tr[k - 1], b = tr[k], ta = times[k - 1], tb = times[k];
     let ok = 0;
     for (let i = a; i < b; i++) ok += valid[i] ? 1 : 0;
-    if (T[b] - T[a] > maxDur || ok / (b - a) < 0.8) continue;
+    if (tb - ta > maxDur || ok / (b - a) < 0.8) continue;
     if (cuts.some((c) => c > a && c < b)) continue;   // カットをまたぐ区間は使わない
     // ターンの向き＝区間のまん中のならした傾きの向き（区間の中では変えない）
     const dir = ls[(a + b) >> 1] >= 0 ? 1 : -1;
-    for (let i = a; i < b; i++) { phase[i] = (T[i] - T[a]) / (T[b] - T[a]); sign[i] = dir; }
+    for (let i = a; i < b; i++) { phase[i] = Math.min(1 - 1e-9, Math.max(0, (T[i] - ta) / (tb - ta))); sign[i] = dir; }
   }
-  return { transitions: tr, phase, sign };
+  return { transitions: tr, times, phase, sign };
 }
 
 /** 大きさの移動中央値（約 1 秒の幅）。パンやズームで選手の大きさが変わっても追える */
@@ -209,7 +219,8 @@ export function rollingSize(T, P, valid) {
   return sz.map((_, i) => median(sz.slice(Math.max(0, i - h), i + h + 1)));
 }
 
-/** 選手が画面の方を向いているか（人の左肩が画面の右にあれば正面を向いている） */
+/** 選手が画面の方を向いているか（人の左肩が画面の右にあれば正面を向いている）。動画全体で 1 つ。
+ *  ページの左右の名前はこれではなく、ターンごとに passby.js の turnDirections で決める（通り過ぎる動画では前後で左右が逆になるため） */
 export function facingCamera(P, valid) {
   const d = P.filter((_, i) => valid[i]).map((p) => p.lsh[0] - p.rsh[0]);
   return (median(d) || 0) >= 0;
@@ -219,10 +230,11 @@ export function facingCamera(P, valid) {
 
 /**
  * 位相の区間ごとの平均。rec は [{ ph, sgn, you: measures, model: measures }]
+ * by：分ける欄（'sgn' 画面の傾きの向き。'turn' なら人から見たターンの向き：+1 左、−1 右、0 不明）
  * 戻り値：{ n, you, model }（区間に入るコマがなければ null）
  */
-export function binStats(rec, sgn, lo, hi, key) {
-  const R = rec.filter((r) => r.sgn === sgn && r.ph >= lo && r.ph < hi);
+export function binStats(rec, sgn, lo, hi, key, by = 'sgn') {
+  const R = rec.filter((r) => r[by] === sgn && r.ph >= lo && r.ph < hi);
   if (!R.length) return null;
   return { n: R.length, you: mean(R.map((r) => r.you[key])), model: mean(R.map((r) => r.model[key])) };
 }
@@ -241,27 +253,53 @@ export const fmtDeg = (x) => { const d = Math.round(x); return `${d < 0 ? '−' 
 
 /**
  * いちばん大きな違いを、ことばで最大 4 つ。
- * dirName(sgn) はターンの向きの名前（'左ターン' など）。
+ * dirName(g) はターンの向きの名前（'左ターン' など）。g は by で選んだ欄の値。
+ * by：左右を分ける欄。'sgn'（画面の傾きの向き）か 'turn'（人から見たターンの向き。通り過ぎる動画では画面の左右が
+ *   前半と後半で逆になるので、ページは 'turn' を使う）。'turn' が 0（左右不明）のコマは、左右の比べには使わず、
+ *   左右をまとめた値（外傾・体の傾きのずれ）にだけ入れる。
  * 戻り値：{ items: [文], warnings: [文] }
  *
  * 左右のターンで頂点付近の外傾か体の傾きが 15° 以上違うときは、カメラが斜面の真下ではなく
  * 横から撮っている可能性が高い（片方のターンでは選手が正面を、もう片方では横を向いて写る）。
  * そのときは注意を出し、左右差は技術の違いとしては言わない。
+ * skiDiff：板の向き（gaiko.js）の右ターンと左ターンの差 [deg]。板の向きの欄が「カメラが外れている」と判定したときだけ渡す。
+ *   角度の左右差が 15° 以内でも、これがあれば同じ注意を出す（板の向きの欄と言うことをそろえる）。
+ * この判定は by によらず、画面の傾きの向き（sgn）で分けて見る（カメラの位置による偏りは画面の左右についてくるため）。
+ * split：撮った向きの欄の名前（'view' など。+1 正面、−1 背中、0 不明）。渡すと、正面のコマと背中のコマで別々に判定し、
+ *   どちらかで 15° を超えたら注意を出す（通り過ぎる動画では、前半と後半で画面の偏りが打ち消し合うことがあるため）。
+ *   向き不明（0）のコマはどちらにも入れない。どちらのまとまりも MIN_FRAMES に届かなければ判定は出ない
+ *   （向きの分かるコマがわずかしかないときなど）。どのコマも向き不明なときだけ、全部をまとめて判定する。
+ * passby：カメラの横を通り過ぎる動画か（true／'maybe'＝そうかもしれない／false。ページの向きの判定、または入れた通過の時刻から）。
+ *   カメラが斜面の真下にないことが分かっている（かもしれない）ので、角度・板の向きの左右差が小さくても、
+ *   左右差の項目は出さずに注意を出す（板の向きの欄と判断をそろえる）。
+ * 戻り値の offAxis：'angles'（角度の左右差から）／'skis'（板の向きから）／'passby'（通り過ぎる動画だから）／null
  */
-export function summarize(rec, dirName) {
+export function summarize(rec, dirName, { skiDiff = null, passby = false, by = 'sgn', split = null } = {}) {
   const out = [], warnings = [];
-  let offAxis = false;
-  for (const key of ['angu', 'incl']) {
-    const a = binStats(rec, 1, 0.4, 0.6, key), b = binStats(rec, -1, 0.4, 0.6, key);
-    if (a && b && a.n >= MIN_FRAMES && b.n >= MIN_FRAMES && Math.abs(a.you - b.you) > 15) offAxis = true;
+  let offAxis = null;
+  const groups = split && rec.some((r) => r[split]) ? [rec.filter((r) => r[split] > 0), rec.filter((r) => r[split] < 0)] : [rec];
+  for (const R of groups) {
+    for (const key of ['angu', 'incl']) {
+      const a = binStats(R, 1, 0.4, 0.6, key), b = binStats(R, -1, 0.4, 0.6, key);
+      if (a && b && a.n >= MIN_FRAMES && b.n >= MIN_FRAMES && Math.abs(a.you - b.you) > 15) offAxis = 'angles';
+    }
   }
   if (offAxis) {
-    warnings.push('左右のターンで値が大きく違います。カメラが斜面の真下ではなく横から撮っている可能性があります'
-      + '（左右差の判断は控えてください）');
+    warnings.push(`${split ? '正面から撮った部分か背中から撮った部分で、' : ''}左右のターンの値（頂点付近の外傾か体の傾き）が大きく違います。`
+      + 'カメラが斜面の真下ではなく横から撮っている可能性があります（左右差の判断は控えてください）');
+  } else if (passby) {
+    offAxis = 'passby';
+    warnings.push((passby === 'maybe'
+      ? 'カメラの横を通り過ぎる動画かもしれません（上の「肩・腰の向き」）。そうなら、カメラが斜面の真下にないので、'
+      : 'カメラの横を通り過ぎる動画なので、カメラが斜面の真下にありません。')
+      + '左右のターンでカメラから見た角度が違うため、左右のターンの差は技術の違いとしては出していません（左右差の判断は控えてください）');
+  } else if (Number.isFinite(skiDiff)) {
+    offAxis = 'skis';
+    warnings.push(`右ターンと左ターンで板の向きが約 ${Math.round(skiDiff)}° 違います（下の「板の向き」）。`
+      + 'カメラが斜面の真下ではなく横から撮っている可能性があります（左右差の判断は控えてください）');
   }
   const both = (lo, hi, key) => {
-    const a = binStats(rec, 1, lo, hi, key), b = binStats(rec, -1, lo, hi, key);
-    const parts = [a, b].filter((x) => x && x.n >= MIN_FRAMES);
+    const parts = [1, -1, 0].map((g) => binStats(rec, g, lo, hi, key, by)).filter((x) => x && x.n >= MIN_FRAMES);
     if (!parts.length) return null;
     const n = parts.reduce((s, x) => s + x.n, 0);
     const w = (k) => parts.reduce((s, x) => s + x[k] * x.n, 0) / n;
@@ -295,7 +333,7 @@ export function summarize(rec, dirName) {
   }
   // 左右差（お手本は左右対称なので、選手の左右の差をそのまま見る）
   for (const [key, name, lim] of offAxis ? [] : [['shoulder', '肩のラインの傾き', 8], ['angu', '外傾', 8], ['hip', '腰のラインの傾き', 8]]) {
-    const a = binStats(rec, 1, 0.3, 0.7, key), b = binStats(rec, -1, 0.3, 0.7, key);
+    const a = binStats(rec, 1, 0.3, 0.7, key, by), b = binStats(rec, -1, 0.3, 0.7, key, by);
     if (!a || !b || a.n < MIN_FRAMES || b.n < MIN_FRAMES) continue;
     const d = a.you - b.you;
     if (Math.abs(d) >= lim) {
@@ -305,5 +343,5 @@ export function summarize(rec, dirName) {
     }
   }
   out.sort((x, y) => y.size - x.size);
-  return { items: out.slice(0, 4).map((x) => x.text), warnings };
+  return { items: out.slice(0, 4).map((x) => x.text), warnings, offAxis };
 }
